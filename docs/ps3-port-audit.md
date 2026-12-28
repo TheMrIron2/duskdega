@@ -1,0 +1,254 @@
+# Duskdega and F-Zero GX on PS3
+
+Source review of the local Duskdega and fzgx-ps3 working trees based on
+3d1e58c and ba10a80c2, respectively. F-Zero paths below are relative to that
+checkout. The game sources referenced here are from [Dusklight at the setup
+pin](https://github.com/TwilitRealm/dusklight/tree/77705f8/src/d).
+The console log supplied after the boot fixes confirms the mid-40s title
+result in a sustained stretch of the demo. This run provides heartbeat
+windows and flip histograms. Per-present timings and visual captures are
+still pending.
+
+## 1. Measure the title sequence first
+
+The most consequential difference is how frames reach the display. Duskdega
+can paint once at 30 Hz and have the RSX draw twice, using the Twin SPU to
+produce the intermediate command stream. This saves CPU work but still pays
+for two pictures on the GPU. Three things can confound a comparison.
+
+* A failed direct display copy stops Twin and clears readiness
+  (`ps3/rsx_backend.c:5795`). Switching only internal resolution can change
+  the interpolation path. Compare matching internal/output pairs first.
+* `ps3/debug_menu.cpp:856–889,1339–1366` holds conventional interpolation at
+  30 during scene changes and for 120 subsequent updates. Twin needs 30
+  readiness increments to engage. The half-second FPS counter counts
+  presents. A window split evenly between 30 and 60 reads 45. A sustained
+  45 in steady playback would need another explanation.
+* `bench 1` and `gputest` disable interpolation. They isolate work but cannot
+  validate the reported experience. The controller recorder starts after a
+  scene change. Use a fixed no-input title sequence for this case.
+
+### Reproduction on hardware
+
+The first trace build aborted on console when Aurora requested 16 MiB
+of ARAM from the runtime heap. The build that reserved ARAM with MEM1
+then ran out of runtime memory during RSX startup. The fixed graphics
+buffers alone require about 25 MiB. The current build reserves 48 MiB
+for the runtime heap and other system allocations in addition to ARAM.
+It logs free system and runtime heap memory before RSX and FIFO startup.
+The console booted this build, ran the title demo and reached file
+select. The log shows a 101 MiB game arena, 16 MiB ARAM, the culling arena
+and GP FIFO both initialized, and 23,400 KiB of system memory free just
+before the FIFO. The five 20-second memory samples all report 9,768 KiB
+free. The game shut down cleanly to the XMB.
+
+#### First console run at 1080/1080
+
+V-sync and Twin were enabled. The log reports six direct scanout buffers
+and successful mapping of the Twin streams. `perf 14–18`, five consecutive
+roughly two-second windows on `F_SP102` room 0, ran at 46.3–49.6 fps while
+scene hold was off. The hardware flip histogram counts 119 pictures held
+for two refreshes and 367 held for one across those windows. Every recorded
+Twin frame was doubled. The heartbeat shows no missing history, incomplete
+frames, buffer failures or SPU errors in those five windows.
+
+Game frame rate fell to 23.1–24.8 Hz. The GP thread spent 28.2–31.2% of
+wall time waiting for the RSX and 1.5–1.6% waiting for the main thread.
+The main-thread logic counter reached 36.9–39.7 ms per frame, but measures
+wall time inside the game call, including any waits. These counters point
+to RSX work or synchronization as the first area to measure. Stage timings
+are needed to distinguish them. File select settled at 59.9 fps in
+`perf 42–50`; the loading window at `perf 40` was 56.4 fps.
+
+#### Controlled follow-up
+
+1. Use the same game revision, save state and V-sync setting. Start with
+   `bench 0`, `fps 60`, `out 1080`, `res 1080`, `opt twin 1`. Record three
+   complete loops, separating first boot, transitions and steady playback.
+   Compare the same camera cuts. Keep the menu closed. Record first launch
+   separately. Builds with custom package artwork skip automatic icon generation
+   at the title screen.
+2. Use `status`, `opt gpuprof 1`, `stages` and `gpudraws <stage substring>`.
+   Before the no-input sequence, send `presenttrace 18000` from the lab
+   for up to 18,000 completed flips, or about five minutes at 60 fps. To
+   enable the lab if needed, place a text file containing `job=title` at
+   `/dev_hdd0/tmp/ps3lab/job.cfg` before launch. The game logs the listening
+   port (40404 by default). Send `presenttrace 0` after the third loop to
+   save early. The lab logs the
+   path to `presenttrace-*.csv` in the installed game's directory. Correlate
+   it with the heartbeat's game and graphics CPU times, Twin waits and
+   failure counts. Repeat with GPU profiling off to quantify overhead.
+3. Repeat at 720/720, then 1080/1080 with `opt twin 0`. Verify actual mode
+   after each change. If GPU time falls strongly with pixels, rank passes by
+   milliseconds. Try `opt copies 0` for one run and restore 1. Test cloud
+   compositing or bloom merging individually only if those stages dominate.
+   If GPU time is low, inspect CPU stalls and Twin submission before touching
+   materials. Compare identical screenshots for every quality tradeoff.
+4. Repeat successful changes in Faron Woods, Upper Zora's River and Goron
+   Mines. Include pause/map transitions and heat haze. Publish sustained
+   frame-time distributions alongside the README's 60 fps target.
+
+### Reading the trace
+
+The CSV joins the renderer's queued presents to the RSX flip callbacks by
+flip number. Times are microseconds since capture began. Blank submission or
+completion fields can occur at the capture boundaries or if the device has
+to resynchronize its flip counters. Each submission records the GX frame,
+picture type, direct scanout, V-sync, scene hold, and Twin enabled, ready and
+wanted flags. Picture kind 1 is intermediate and 2 is original.
+
+For original pictures, Twin reason −2 is the first Twin picture and −1 is a
+conventional present. Reason 0 means an intermediate was submitted. Reasons
+1–5 indicate no prior history, incomplete frame, broken command stream, no
+scan buffer, or SPU submission failure, respectively. Asynchronous SPU job
+failures still appear in the heartbeat.
+
+Use the same camera cuts to select the time bounds for each segment. For
+example, to summarize from second 12 up to second 35:
+
+```sh
+python tools/summarize-present-trace.py presenttrace-123.csv --from-s 12 --to-s 35
+```
+
+The report uses completed flip intervals for median, p95 and p99. Its
+repeated-refresh estimate applies to intervals with V-sync metadata at both
+ends. It includes deliberate 30 fps holds when measured against a roughly
+16.67 ms refresh. Use the scene-hold flag and the matched scanout, Twin and
+picture-type counts to interpret those intervals. Use `--hz` for a display
+that runs at a different refresh rate. The game tick target is 33.33 ms.
+
+F-Zero's strongest transferable practice is its repeatable workload and
+per-effect accounting. See `docs/native-design.md` and `ps3/os/bench.c`.
+Its Sand Ocean investigation isolated a few huge blended sprites, then proved
+their blend and depth properties allowed grouping. Duskdega already has
+adaptive cloud layers, SPU triangle culling, shader compaction, tiled targets
+and direct scanout (`ps3/rsx_backend.c:1912,4507,6121,52`). Check which
+draws qualify and what falls back before adding another implementation.
+F-Zero's failed half-resolution light experiment is a useful warning against
+assuming every smaller intermediate surface saves time.
+
+## 2. Widescreen and a true 2× HUD
+
+The PS3 loop calls `onWide()` every frame (`patches/dusklight.patch:7989`).
+The default wide layout is 808×448 centred around x=304, inside a 608×448
+game frame. The RSX scales that frame to 16:9 (`ps3/reference_gx.c:170`).
+The 640×480 constant in `ps3/gx_extra.cpp:148` is a separate Aurora query.
+Audit callers before changing it. In particular, upstream
+[`updateRenderSize`](https://github.com/TwilitRealm/dusklight/blob/77705f8/src/m_Do/m_Do_graphic.cpp#L801-L808)
+can rewrite the wide width from that query. The patched loop sets JUTVideo
+size directly. Log actual bounds at each screen before assuming 808 everywhere.
+
+| Screen | Source evidence at the pinned revision | What to check on console |
+|---|---|---|
+| File select | `d_file_select.cpp:4265–4307` scales the root and compensates children outside GameCube mode | Slots, cursor and animated transitions |
+| Collection | `d_menu_collect.cpp:167–204` has explicit Wii adjustments. `src/dusk/settings.cpp:75` defaults to Wii | Hearts and item circles retain proportions |
+| Options | `d_menu_option.cpp:599–617` uses current bounds for fill and clipping | Text, clipping and selection stay together |
+| HUD | `d_meter2_info.cpp:1885` updates draw parameters. `d_meter2.cpp:701,1148,1252,2203` applies user scale to life, rupees, keys and D-pad | Check action prompts, minimap and gauges separately |
+| Item ring | The wide callback skips ring parameters under TARGET_PC. `d_menu_ring.cpp:794–869` uses base width for slide offsets | Verify open/close travel and circular geometry |
+| Title, dialogue, map | Global projection alone gives no proof of pane coverage | Capture logos, multiline prompts, map markers and edge fades |
+
+F-Zero's 2.25× comes from 1080/480. Its race HUD uses anchored groups and
+keeps full-screen effects and mixed 3D windows separate
+(`docs/native-design.md`, Integer HUD). For Duskdega at 808×448, the factors
+are 2.376× and 2.411×. To reach two output pixels per layout unit use
+`sx = 2 * layoutWidth / outputWidth` and
+`sy = 2 * layoutHeight / outputHeight`, about 0.8417 and 0.8296.
+An 8/9 multiplier leaves both axes fractional.
+
+Start with life and rupees at native 1080/1080. Preserve the edge anchor,
+round the group's final origin in output pixels, then apply the two factors
+to offsets around that anchor. Transform clips, cursor and text together.
+Preserve designed animation scales. Check texture dimensions against pane
+dimensions before promising 2× texels. Offer original and 2× filtered first,
+then nearest sampling for verified 1:1 art. Keep full-screen fills and
+postprocessing untouched. Preserve original sizing at 720p and with a lower
+internal resolution until a separate output-resolution UI pass exists.
+The existing 960×540 SELECT overlay already scales 2× at 1080p.
+
+## 3. Controller prompts
+
+F-Zero maps font codes to the current pad mapping in `ps3/pad/pad.c:96–127`
+and supplies mipmapped GX textures in `ps3/pad/glyphs.c`. Reuse the Kenney
+Input Prompts assets and CC0 notice in `ps3/pad/glyphs/`. Its font codes
+are game-specific. Duskdega's mapping in `ps3/pad.cpp` gives the following.
+
+| GameCube | DualShock 3 |
+|---|---|
+| A / B | Cross / Circle |
+| X / Y | Square / Triangle |
+| Z | R1 |
+| L / R | L2 / R2 |
+| Main / C stick | Left / right stick |
+| Start | Start |
+
+Inspect `zelda_game_image.blo` in `d_meter2_draw.cpp:119` and
+`zelda_game_image_button_info.blo` in `d_meter_button.cpp:1073`.
+The latter exposes `abtn_n`, `bbtn_n`, `xbtn_n` and `ybtn_n` pane groups.
+Identify the image children and swap only the button art, preserving alpha,
+labels, item overlays and animations. Inventory the separate options icon
+layout (`d_menu_option.cpp:190`) and inline dialogue symbols. Test tutorials,
+fishing, held buttons and multi-button prompts. Fall back to the original
+when no match exists. Use the same mapping for SELECT help.
+
+## 4. Antialiasing and the cost of losing scanout
+
+Five one-thread groups cover main jobs, audio, culling, Twin and matrices
+(`ps3/spujob.h:158`, `ps3/spujob.c:59–90`). Add the separate vertex worker
+(`ps3/CMakeLists.txt:103`). All six game SPEs have assignments. Measure busy
+time and queue deadlines before sharing any. F-Zero combines audio and
+vertices, uses four MLAA workers and composites the HUD over the previous
+3D frame. Its documented 1080p figures include a 1.02 ms transfer and
+3.2–5.7 ms of parallel work. That extra frame matters for camera motion,
+target reticles and interpolated frames.
+
+Prototype Off and 2× MSAA first, initially at 720p. F-Zero reports 8.2 ms
+average RSX time for 2× versus 7.4 ms for MLAA over 54,000 pictures. Those
+are F-Zero totals. Duskdega records 5.7 ms for the old pair of 1080p copies
+avoided by scanout (`ps3/rsx_backend.c:52`). A resolve must avoid reinstating
+both copies or silently losing Twin.
+
+* Budget tiled colour and depth using the full scaled EFB, pitch and alignment.
+  At 1080p even a visible-sized extra RGBA8 + 32-bit depth sample costs
+  15.8 MiB before padding, scan buffers and intermediate surfaces.
+* Follow F-Zero's sample-aware colour reads and distinct depth handling
+  (`ps3/gx/backend.c:5396–5411`). Validate copies, shadows, bloom, depth
+  of field, heat haze, clears and screenshots in both pictures of a pair.
+* Resolve each picture directly to a free scan buffer. Check fences, Twin
+  replay addresses and fallback to single sample on allocation failure.
+  Keep AA off by default until the title and gameplay tests pass.
+
+## 5. Custom package artwork
+
+`ps3/CMakeLists.txt` passes the supplied `ps3/pkg/ICON0.png` to
+`ps3_add_pkg(...)`. The source path matches the tracked filename on
+case-sensitive hosts. [PS3DK v0.28.8](https://github.com/FirebirdTA01/PS3DK/blob/v0.28.8/cmake/ps3-self.cmake#L1609-L1679)
+stages the icon at `build-ps3-rsx/pkg/ICON0.PNG` and tracks it as a dependency.
+
+The title screen leaves the installed icon alone. The explicit lab command
+`iconmake` still replaces it with a disc-derived logo and keeps a one-time
+backup as `ICON0_SDK.PNG`. Use `titledump` to inspect the generated artwork
+without touching the installed icon.
+
+The PKG built with PS3DK v0.39.0 under Ubuntu WSL, and the staged icon
+matched the source byte for byte. The user confirmed that the installed
+artwork displays on a PS3.
+
+## 6. SELECT menu
+
+Keep the existing double-buffered overlay and pad capture. Replace the 16-row
+list in `ps3/debug_menu.cpp:447–593` with Resume, Display, Screenshot and
+Quit to XMB. Keep quit confirmation and L3 capture. Put frame rate, V-sync,
+internal/output resolution and FPS counter under Display. Add HUD size,
+prompts and AA as each feature lands. Keep warp, reverb, restart and test
+controls available to developers through the lab or a developer build.
+
+F-Zero's `ps3/pad/art.c` reads windows, arrows and lettering from the disc.
+Use Dusklight's own options screen as the reference. Its
+[`d_menu_option.cpp`](https://github.com/TwilitRealm/dusklight/blob/77705f8/src/d/d_menu_option.cpp#L125-L218)
+loads `zelda_option_base.blo`, the selection and shadow layouts, the message
+font and a yes/no window. Inspect those layouts for frame pieces and cursor
+textures. Cache owned copies while the archive is valid. Draw a centred
+window, a single selection ornament, aligned values and one line of contextual
+help. Keep a plain fallback for early boot and missing assets. Test opening
+before a save loads, across resolution changes and during scene transitions.
+Verify that closing swallows input and that no stale archive pointers survive.
