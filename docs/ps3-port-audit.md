@@ -62,25 +62,30 @@ are needed to distinguish them. File select settled at 59.9 fps in
 
 #### Controlled follow-up
 
-1. Use the same game revision, save state and V-sync setting. Start with
-   `bench 0`, `fps 60`, `out 1080`, `res 1080`, `opt twin 1`. Record three
-   complete loops, separating first boot, transitions and steady playback.
-   Compare the same camera cuts. Keep the menu closed. Record first launch
-   separately. Builds with custom package artwork skip automatic icon generation
-   at the title screen.
-2. Use `status`, `opt gpuprof 1`, `stages` and `gpudraws <stage substring>`.
-   Before the no-input sequence, send `presenttrace 18000` from the lab
-   for up to 18,000 completed flips, or about five minutes at 60 fps. To
-   enable the lab if needed, place a text file containing `job=title` at
-   `/dev_hdd0/tmp/ps3lab/job.cfg` before launch. The game logs the listening
-   port (40404 by default). Send `presenttrace 0` after the third loop to
-   save early. The lab logs the
-   path to `presenttrace-*.csv` in the installed game's directory. Correlate
-   it with the heartbeat's game and graphics CPU times, Twin waits and
-   failure counts. Repeat with GPU profiling off to quantify overhead.
-3. Repeat at 720/720, then 1080/1080 with `opt twin 0`. Verify actual mode
-   after each change. If GPU time falls strongly with pixels, rank passes by
-   milliseconds. Try `opt copies 0` for one run and restore 1. Test cloud
+1. Use the same game revision and save state. To enable the lab, place
+   a text file containing `job=title` at `/dev_hdd0/tmp/ps3lab/job.cfg`
+   before launch. Keep the SELECT overlay closed and start a fresh title
+   sequence for each capture. Run one of these commands from the PC
+   before leaving the game idle for the title demo. Replace `PS3_IP`
+   with the console's address and use `--port` if it differs from 40404.
+
+   ```sh
+   python tools/capture-title.py PS3_IP --height 1080 --gpu-profile
+   python tools/capture-title.py PS3_IP --height 720 --gpu-profile
+   ```
+
+2. The runner requests matching internal and output resolutions,
+   confirms the mode in lab status, and starts a trace of up to 18,000
+   flips. There is no controller input from the runner. Press Ctrl+C
+   after the third loop to save early, or use `--seconds` for a timed
+   run. Copy the CSV from the path printed by the console. The matching
+   lab log is in `build-ps3-title-runs/`. Compare the same camera cuts
+   and separate first boot, transitions and steady playback. Repeat
+   without `--gpu-profile` to quantify profiling overhead. In a separate
+   profiling run, use `gpudraws <stage substring>` to inspect one stage.
+3. Repeat 1080/1080 with `--no-twin`. If GPU time falls strongly with
+   pixels, rank passes by milliseconds. Try `--native-copies` for one
+   run and omit it to restore scaled copies. Test cloud
    compositing or bloom merging individually only if those stages dominate.
    If GPU time is low, inspect CPU stalls and Twin submission before touching
    materials. Compare identical screenshots for every quality tradeoff.
