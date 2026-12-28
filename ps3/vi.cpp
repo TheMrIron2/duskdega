@@ -4,7 +4,6 @@
 #include <dolphin/vi.h>
 #include <unistd.h>
 
-#include "xmb_icon.hpp"
 #include "app_files.hpp"
 #include "debug_menu.hpp"
 #include "lab.hpp"
@@ -53,7 +52,6 @@ void afterRetrace(u32 count, bool queued) {
     ps3_perf_heartbeat();
     ps3::menu::frame();
     ps3::lab::frame();
-    ps3::icon::frame();
 
     // Game callbacks can write GX commands, so invoke them on the FIFO producer.
     if (preRetrace) {

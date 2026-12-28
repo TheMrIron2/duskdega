@@ -1,5 +1,4 @@
-// The XMB icon (ICON0.PNG) made from the user's own disc: the title screen's logo textures, the first time the title
-// screen's model is loaded. The package ships the SDK's icon; no game asset is in it.
+// Lab tools for composing an XMB icon from the title screen's logo textures on the user's disc.
 #include "xmb_icon.hpp"
 
 #include <cell/cell_fs.h>
@@ -172,52 +171,24 @@ bool compose(J3DModelData* data, std::vector<uint8_t>& icon) {
     return true;
 }
 
-// Our icons carry this text right after the PNG header. The package's own icon, or one of the first (uncompressed)
-// ones the XMB did not show, does not.
+// Identify PNGs composed by the lab tools.
 constexpr char Tag[] = "Duskdega icon 2, from the title screen of the disc";
-
-bool ours(const std::string& path) {
-    int fd = -1;
-    if (cellFsOpen(path.c_str(), CELL_FS_O_RDONLY, &fd, nullptr, 0) != 0) {
-        return false;
-    }
-    char head[160] = {};
-    uint64_t got = 0;
-    cellFsRead(fd, head, sizeof(head) - 1, &got);
-    cellFsClose(fd);
-    for (uint64_t i = 0; i + sizeof(Tag) - 1 <= got; ++i) {
-        if (std::memcmp(head + i, Tag, sizeof(Tag) - 1) == 0) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool done;
 
 } // namespace
 
-bool make(bool force) {
-    static bool checked;
-    const std::string path = ps3::app::gameDirectory() + "/ICON0.PNG";
-    if (!force && !checked) {
-        checked = true;
-        if (ours(path)) {
-            done = true;
-            return true;
-        }
-    }
+bool make() {
     J3DModelData* data = titleModel();
     if (data == nullptr) {
+        std::puts("lab: title model not loaded");
         return false;
     }
-    done = true;
     std::vector<uint8_t> icon;
     if (!compose(data, icon)) {
         std::puts("Dusklight PS3: XMB icon: the title logo textures were not found");
         return false;
     }
-    // The package's own icon is kept once, next to it.
+    // Keep a backup of the installed icon before the first replacement.
+    const std::string path = ps3::app::gameDirectory() + "/ICON0.PNG";
     const std::string original = ps3::app::gameDirectory() + "/ICON0_SDK.PNG";
     if (fileSize(original) == 0 && fileSize(path) != 0) {
         cellFsRename(path.c_str(), original.c_str());
@@ -226,12 +197,6 @@ bool make(bool force) {
     std::printf("Dusklight PS3: XMB icon %s from the title screen's logo (%s)\n", ok ? "written" : "NOT written",
                 path.c_str());
     return ok;
-}
-
-void frame() {
-    if (!done) {
-        make(false);
-    }
 }
 
 void dumpTitleTextures() {

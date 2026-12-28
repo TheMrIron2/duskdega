@@ -1313,7 +1313,7 @@ bool command(const char* line) {
     } else if (!std::strcmp(cmd, "titledump")) {
         ps3::icon::dumpTitleTextures();
     } else if (!std::strcmp(cmd, "iconmake")) {
-        std::printf("lab: icon %s\n", ps3::icon::make(true) ? "made" : "not made (title model not loaded)");
+        std::printf("lab: icon %s\n", ps3::icon::make() ? "made" : "not made");
     } else if (!std::strcmp(cmd, "titletex")) {
         ps3::warp::logTitleTextures();
     } else if (!std::strcmp(cmd, "restart")) {

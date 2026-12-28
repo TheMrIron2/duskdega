@@ -35,8 +35,8 @@ Built on [Dusklight](https://github.com/TwilitRealm/dusklight) (the PC port of t
 - Debug menu (**SELECT**), grouped into Display, Audio, Capture, Warp and System: frame rate,
   V-sync, internal/output resolution, FPS counter, screenshots, warp, restart, safe exit to the XMB
 - **L3** takes a screenshot (to USB `/dev_usb000/screenshots` and the game folder)
-- The XMB icon is the official Twilight Princess logo, built from your own disc image on first
-  launch (no game art is shipped), and the game exits cleanly back to the XMB
+- The package includes custom XMB artwork
+- The game exits cleanly back to the XMB
 
 ### New since v0.1.0
 
