@@ -26,13 +26,18 @@ index ab9306b..69c0cec 100644
  
  static u32 AR_StackPointer;
  static u32* AR_BlockLength;
-@@ -17,9 +20,17 @@ static BOOL AR_init_flag;
+@@ -17,9 +20,22 @@ static BOOL AR_init_flag;
  // and using a simple bump allocator (matching ARAlloc behavior on real hardware).
  static u8* sAramBuffer = nullptr;
  
++#if DUSK_PLATFORM_PS3
++extern "C" u32 ps3_aram_size(void);
++extern "C" void* ps3_aram_memory(void);
++#endif
++
 +static u32 aramSize() {
 +#if DUSK_PLATFORM_PS3
-+  return 16 * 1024 * 1024;
++  return ps3_aram_size();
 +#else
 +  return aurora::g_config.mem2Size;
 +#endif
@@ -45,7 +50,7 @@ index ab9306b..69c0cec 100644
      return nullptr;
    }
    return sAramBuffer + aramAddr;
-@@ -53,21 +64,30 @@ u32 ARFree(u32* length) {
+@@ -53,21 +69,32 @@ u32 ARFree(u32* length) {
  BOOL ARCheckInit(void) { return AR_init_flag; }
  
  u32 ARInit(u32* stack_index_addr, u32 num_entries) {
@@ -63,12 +68,14 @@ index ab9306b..69c0cec 100644
    }
  
 -  sAramBuffer = (u8*)calloc(1, aurora::g_config.mem2Size);
-+  sAramBuffer = static_cast<u8*>(std::calloc(1, size));
 +#if DUSK_PLATFORM_PS3
++  sAramBuffer = static_cast<u8*>(ps3_aram_memory());
 +  if (!sAramBuffer) {
-+    OSPanic(__FILE__, __LINE__, "Failed to allocate ARAM");
++    OSPanic(__FILE__, __LINE__, "PS3 ARAM was not reserved at boot");
 +  }
++  std::memset(sAramBuffer, 0, size);
 +#else
++  sAramBuffer = static_cast<u8*>(std::calloc(1, size));
    if (sAramBuffer) {
 -    Log.debug("Initialized 0x{:X} bytes of ARAM!", aurora::g_config.mem2Size);
 +    Log.debug("Initialized 0x{:X} bytes of ARAM!", size);
@@ -79,7 +86,7 @@ index ab9306b..69c0cec 100644
  
    AR_StackPointer = ARAM_STACK_START;
    AR_FreeBlocks = num_entries;
-@@ -77,7 +97,7 @@ u32 ARInit(u32* stack_index_addr, u32 num_entries) {
+@@ -77,7 +104,7 @@ u32 ARInit(u32* stack_index_addr, u32 num_entries) {
    return AR_StackPointer;
  }
  
@@ -88,7 +95,7 @@ index ab9306b..69c0cec 100644
  
  #if !defined(_MSC_VER)
  #pragma mark ARQ
-@@ -90,14 +110,14 @@ void ARQPostRequest(ARQRequest* request, u32 owner, u32 type, u32 priority, uint
+@@ -90,14 +117,14 @@ void ARQPostRequest(ARQRequest* request, u32 owner, u32 type, u32 priority, uint
      // Main RAM -> ARAM: source is a host pointer (cast to u32), dest is an ARAM offset
      u8* hostSrc = (u8*)(uintptr_t)source;
      u8* aramDst = aramToHost(dest);

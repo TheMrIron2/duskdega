@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <malloc.h>
 
 #include <dolphin/os.h>
 #include <sys/memory.h>
@@ -14,8 +15,11 @@ u32 __OSFpscrEnableBits = 0;
 namespace {
 constexpr u32 MaxArenaBytes = 128 * 1024 * 1024;
 constexpr u32 MinArenaBytes = 80 * 1024 * 1024;
-// Left to the C++ runtime heap, which backs the GX FIFO recording and STL containers.
-constexpr u32 RuntimeReserveBytes = 19 * 1024 * 1024;
+constexpr u32 AramBytes = 16 * 1024 * 1024;
+// RSX host buffers, texture staging, culling and the GP FIFO use about 25 MiB.
+// Leave room for Twin streams and histories (about 10 MiB at 60 fps), plus
+// allocator alignment, disc buffers and diagnostics.
+constexpr u32 RuntimeReserveBytes = 48 * 1024 * 1024;
 constexpr u32 ArenaStep = 1024 * 1024;
 u32 MainArenaBytes = 0;
 u32 AvailableAtBoot = 0;
@@ -24,20 +28,23 @@ u32 AvailableAtBoot = 0;
 void AuroraOSInitMemory() {
     sys_memory_info_t info{};
     u32 size = MaxArenaBytes;
-    if (sys_memory_get_user_memory_size(&info) == 0 && info.available_user_memory > RuntimeReserveBytes) {
-        const u32 budget = (info.available_user_memory - RuntimeReserveBytes) & ~(ArenaStep - 1);
+    if (sys_memory_get_user_memory_size(&info) == 0) {
+        const u32 reserved = AramBytes + RuntimeReserveBytes;
+        const u32 available = info.available_user_memory;
+        const u32 budget = available > reserved ? (available - reserved) & ~(ArenaStep - 1) : 0;
         size = budget < size ? budget : size;
     }
     sys_addr_t address = 0;
     s32 result = -1;
     for (; size >= MinArenaBytes; size -= ArenaStep) {
-        result = sys_memory_allocate(size, SYS_MEMORY_PAGE_SIZE_1M, &address);
+        // Keep ARAM past MEM1 so it cannot be consumed by JSystem or mapped as part of the GX arena.
+        result = sys_memory_allocate(size + AramBytes, SYS_MEMORY_PAGE_SIZE_1M, &address);
         if (result == 0) {
             break;
         }
     }
     if (result != 0) {
-        OSPanic(__FILE__, __LINE__, "PS3 MEM1 arena allocation failed (%#x, %u bytes available)", result,
+        OSPanic(__FILE__, __LINE__, "PS3 MEM1 and ARAM reservation failed (%#x, %u bytes available)", result,
                 info.available_user_memory);
     }
     MainArenaBytes = size;
@@ -50,13 +57,28 @@ void AuroraOSInitMemory() {
     std::memset(MEM1Start, 0, sizeof(OSBootInfo));
 }
 
+extern "C" u32 ps3_aram_size(void) { return AramBytes; }
+extern "C" void* ps3_aram_memory(void) { return MEM1End; }
+
 // The arena is taken before the log file is open: said again once it is (ps3/bootstrap.cpp).
 extern "C" void ps3_report_memory(void) {
     sys_memory_info_t info{};
     sys_memory_get_user_memory_size(&info);
-    std::printf("Dusklight PS3: memory: %u MB arena; %u KB of user memory were free before it, %u KB are free now "
-                "(%u KB in all)\n", MainArenaBytes >> 20, AvailableAtBoot >> 10, info.available_user_memory >> 10,
-                info.total_user_memory >> 10);
+    std::printf("Dusklight PS3: memory: %u MB arena, %u MB ARAM; %u KB free before reservation, %u KB free now "
+                "(%u KB in all)\n", MainArenaBytes >> 20, AramBytes >> 20, AvailableAtBoot >> 10,
+                info.available_user_memory >> 10, info.total_user_memory >> 10);
+}
+
+extern "C" void ps3_report_runtime_memory(const char* phase) {
+    sys_memory_info_t info{};
+    const s32 result = sys_memory_get_user_memory_size(&info);
+    const auto heap = mallinfo();
+    if (result == 0) {
+        std::printf("Dusklight PS3: memory %s: %u KiB system free, %zu KiB free in the %zu KiB runtime heap\n",
+                    phase, info.available_user_memory >> 10, heap.fordblks >> 10, heap.arena >> 10);
+    } else {
+        std::printf("Dusklight PS3: memory %s: user memory query failed (%#x)\n", phase, result);
+    }
 }
 
 extern "C" void ps3_report_memory_free(unsigned n) {

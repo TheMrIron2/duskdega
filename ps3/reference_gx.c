@@ -17,6 +17,8 @@
 #include "os/prof.h"
 #include "os/udplog.h"
 
+extern void ps3_report_runtime_memory(const char* phase);
+
 static uintptr_t arena_base;
 static size_t arena_size;
 
@@ -204,6 +206,7 @@ int ps3_gx_start(void* arena, uint32_t size)
         efb_scale_for(render_height, &sx, &sy);
         gx_rsx_set_efb_scale(sx, sy);
     }
+    ps3_report_runtime_memory("before RSX init");
     if (!gx_rsx_init()) {
         return 0;
     }
@@ -220,6 +223,7 @@ int ps3_gx_start(void* arena, uint32_t size)
         }
     }
     gx_rsx_set_screen(describe_screen);
+    ps3_report_runtime_memory("before GP FIFO");
     gp_init(gx_rsx_backend(), 1024 * 1024);
     arena_base = (uintptr_t)arena;
     arena_size = size;
