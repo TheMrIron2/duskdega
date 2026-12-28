@@ -265,7 +265,7 @@ endforeach()
 
 add_executable(dusklight_ps3_bootstrap
     bootstrap.cpp app_files.cpp debug_menu.cpp replay.cpp lab.cpp lab_link.c log_tee.c rsx_display.cpp aurora_gx_fifo.cpp gx_display_copy.cpp
-    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp
+    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSContext.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMessage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMutex.cpp"
@@ -319,5 +319,6 @@ ps3_add_self(dusklight_ps3_bootstrap)
 # save directory prefix in ps3/memcard.cpp.
 ps3_add_pkg(dusklight_ps3_bootstrap
     TITLE "Duskdega"
+    ICON "${CMAKE_CURRENT_SOURCE_DIR}/pkg/ICON0.png"
     CONTENTID "UP0001-DUSK00001_00-DUSKLIGHTPS30000")
 set_target_properties(dusklight_ps3_bootstrap_pkg PROPERTIES EXCLUDE_FROM_ALL TRUE)
