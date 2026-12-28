@@ -1435,7 +1435,7 @@ index 46d83dd..708dcd1 100644
      context->callback = sys_callback;
      r = rsxContextCallback(context, count);
      context->callback = (gcmContextCallback) (uintptr_t) hook_opd;
-@@ -98,8 +225,27 @@ void dev_set_flush_hook(void (*fn)(void))
+@@ -98,8 +225,30 @@ void dev_set_flush_hook(void (*fn)(void))
      flush_hook = fn;
  }
  
@@ -1449,6 +1449,9 @@ index 46d83dd..708dcd1 100644
 +    gfx_errors++;
 +}
 +
++extern void ps3_present_trace_shown(u32 flip, u64 ticks);
++extern void ps3_present_trace_submit(u32 flip, int direct, int vsync);
++
  static void on_flip(const u32 head)
  {
 +    static u64 last;
@@ -1460,10 +1463,11 @@ index 46d83dd..708dcd1 100644
 +        dev_shown[4] = n;
 +    }
 +    last = now;
-     flips_done++;
+-    flips_done++;
++    ps3_present_trace_shown(++flips_done, now);
  }
  
-@@ -128,16 +274,19 @@ bool dev_debug_dump_stall(void)
+@@ -128,16 +277,19 @@ bool dev_debug_dump_stall(void)
      u32 get = reg->get, put = reg->put;
      bool now = false;
  
@@ -1487,7 +1491,7 @@ index 46d83dd..708dcd1 100644
                      w[i + 7], w[i + 8], w[i + 9], w[i + 10], w[i + 11], w[i + 12], w[i + 13], w[i + 14], w[i + 15]);
          }
      }
-@@ -169,6 +318,9 @@ static bool wait_label(u8 index, u32 value)
+@@ -169,6 +321,9 @@ static bool wait_label(u8 index, u32 value)
          if (waited > WAIT_US) {
              ps3_diag.gp_wait = 0;
              ps3_log("rsxdev: label %u not at %u after 2 s (it is %u)\n", index, value, *label);
@@ -1497,7 +1501,7 @@ index 46d83dd..708dcd1 100644
              return false;
          }
          usleep(30);
-@@ -198,8 +350,150 @@ void dev_local_free(void* ptr)
+@@ -198,8 +353,150 @@ void dev_local_free(void* ptr)
      }
  }
  
@@ -1648,7 +1652,7 @@ index 46d83dd..708dcd1 100644
      volatile u32* d = dst;
      const u32* s = src;
      u32 i;
-@@ -209,6 +503,7 @@ void dev_write_local(void* dst, const void* src, u32 size)
+@@ -209,6 +506,7 @@ void dev_write_local(void* dst, const void* src, u32 size)
      }
  }
  
@@ -1656,7 +1660,7 @@ index 46d83dd..708dcd1 100644
  void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
  {
      const u32 seg = RING_SIZE / RING_SEGMENTS;
-@@ -225,6 +520,11 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
+@@ -225,6 +523,11 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
          rsxSetWriteBackendLabel(ctx, LABEL_RING, ++ring_value);
          flush();
          ring_fence[ring_seg] = ring_value;
@@ -1668,7 +1672,7 @@ index 46d83dd..708dcd1 100644
          if (ring_fence[next] != 0) {
              wait_label(LABEL_RING, ring_fence[next]);
          }
-@@ -240,6 +540,7 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
+@@ -240,6 +543,7 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
  void dev_ring_commit(u32 size)
  {
      ring_pos += size;
@@ -1676,7 +1680,7 @@ index 46d83dd..708dcd1 100644
  }
  
  void* dev_ring_alloc(u32 size, u32* io_offset)
-@@ -287,6 +588,8 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
+@@ -287,6 +591,8 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
  
  void dev_target(const DevTarget* t)
  {
@@ -1685,7 +1689,7 @@ index 46d83dd..708dcd1 100644
      // A colour-only target still names a depth buffer: the last real one, which is at least as large.
      if (t->depth_pitch != 0) {
          last_depth_offset = t->depth_offset;
-@@ -295,30 +598,88 @@ void dev_target(const DevTarget* t)
+@@ -295,30 +601,88 @@ void dev_target(const DevTarget* t)
      set_surface(GCM_SURFACE_A8R8G8B8, t->color_offset, t->color_pitch, last_depth_offset, last_depth_pitch, t->width,
                  t->height);
      rsxSetShadeModel(ctx, GCM_SHADE_MODEL_SMOOTH);
@@ -1775,7 +1779,7 @@ index 46d83dd..708dcd1 100644
  void dev_depth_bias(float units)
  {
      if (units == 0.0f) {
-@@ -338,6 +699,23 @@ void dev_blend(bool enable, u16 src, u16 dst, u16 eq)
+@@ -338,6 +702,23 @@ void dev_blend(bool enable, u16 src, u16 dst, u16 eq)
      }
  }
  
@@ -1799,7 +1803,7 @@ index 46d83dd..708dcd1 100644
  void dev_alpha_test(bool enable, u32 func, u8 ref)
  {
      rsxSetAlphaTestEnable(ctx, enable ? GCM_TRUE : GCM_FALSE);
-@@ -350,6 +728,7 @@ void dev_color_mask(bool rgb, bool alpha)
+@@ -350,6 +731,7 @@ void dev_color_mask(bool rgb, bool alpha)
  {
      u32 mask = (rgb ? GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B : 0) | (alpha ? GCM_COLOR_MASK_A : 0);
  
@@ -1807,7 +1811,7 @@ index 46d83dd..708dcd1 100644
      rsxSetColorMask(ctx, mask);
  }
  
-@@ -374,12 +753,14 @@ void dev_point_size(float size)
+@@ -374,12 +756,14 @@ void dev_point_size(float size)
      rsxSetPointSize(ctx, size < 1.0f ? 1.0f : size);
  }
  
@@ -1826,7 +1830,7 @@ index 46d83dd..708dcd1 100644
          rsxSetPointSpriteControl(ctx, on ? GCM_TRUE : GCM_FALSE, GCM_POINT_SPRITE_RMODE_ZERO,
                                   on ? GCM_POINT_SPRITE_TEX9 : 0);
      }
-@@ -387,20 +768,19 @@ void dev_point_sprite(bool on)
+@@ -387,20 +771,19 @@ void dev_point_sprite(bool on)
  
  void dev_line_width(float width)
  {
@@ -1849,7 +1853,7 @@ index 46d83dd..708dcd1 100644
  }
  
  void dev_vertex_program(const u32 (*ucode)[4], u32 n, u32 start, u32 input_mask, u32 output_mask, u32 regs)
-@@ -422,43 +802,66 @@ void dev_vp_constants(u32 first, u32 count, const float* v)
+@@ -422,43 +805,66 @@ void dev_vp_constants(u32 first, u32 count, const float* v)
      rsxLoadVertexProgramParameterBlock(ctx, first, count, v);
  }
  
@@ -1926,7 +1930,7 @@ index 46d83dd..708dcd1 100644
      g.width = t->width;
      g.height = t->height;
      g.depth = 1;
-@@ -522,6 +925,7 @@ void dev_attribs(const u32 format[16], const u32 offset[16], u32 base, u32 enabl
+@@ -522,6 +928,7 @@ void dev_attribs(const u32 format[16], const u32 offset[16], u32 base, u32 enabl
  
  void dev_draw(u32 prim, u32 count)
  {
@@ -1934,7 +1938,7 @@ index 46d83dd..708dcd1 100644
      // The ring is reused: the vertex cache must not keep old data at these offsets.
      rsxInvalidateVertexCache(ctx);
      rsxDrawVertexArray(ctx, prim, 0, count);
-@@ -529,6 +933,7 @@ void dev_draw(u32 prim, u32 count)
+@@ -529,6 +936,7 @@ void dev_draw(u32 prim, u32 count)
  
  void dev_draw_indexed(u32 prim, u32 offset, u32 count)
  {
@@ -1942,7 +1946,7 @@ index 46d83dd..708dcd1 100644
      // rsxDrawIndexArray writes 0x1714 once; the full invalidate (0x1710, then 0x1714 three times) as dev_draw.
      rsxInvalidateVertexCache(ctx);
      rsxDrawIndexArray(ctx, (u8) prim, offset & ~DEV_LOCAL, count, GCM_INDEX_TYPE_16B,
-@@ -561,11 +966,288 @@ void dev_flush(void)
+@@ -561,11 +969,288 @@ void dev_flush(void)
  
  void dev_finish(void)
  {
@@ -2231,7 +2235,7 @@ index 46d83dd..708dcd1 100644
  static bool init_display(void)
  {
      videoState state;
-@@ -578,22 +1260,30 @@ static bool init_display(void)
+@@ -578,22 +1263,30 @@ static bool init_display(void)
          ps3_log("rsxdev: videoGetState failed\n");
          return false;
      }
@@ -2265,7 +2269,7 @@ index 46d83dd..708dcd1 100644
      for (i = 0; i < FB_COUNT; i++) {
          disp_mem[i] = dev_local_alloc(64, disp_pitch * disp_h, &disp_off[i]);
          if (disp_mem[i] == NULL) {
-@@ -601,9 +1291,11 @@ static bool init_display(void)
+@@ -601,9 +1294,11 @@ static bool init_display(void)
          }
          gcmSetDisplayBuffer((u8) i, disp_off[i], disp_pitch, disp_w, disp_h);
      }
@@ -2278,7 +2282,7 @@ index 46d83dd..708dcd1 100644
      // Black on all buffers, buffer 0 shown.
      for (i = 0; i < FB_COUNT; i++) {
          set_surface(GCM_SURFACE_X8R8G8B8, disp_off[i], disp_pitch, disp_depth_off, disp_pitch, disp_w, disp_h);
-@@ -624,6 +1316,121 @@ static bool init_display(void)
+@@ -624,6 +1319,121 @@ static bool init_display(void)
      return true;
  }
  
@@ -2400,7 +2404,7 @@ index 46d83dd..708dcd1 100644
  bool dev_init(void)
  {
      host = memalign(1 << 20, HOST_SIZE);
-@@ -687,7 +1494,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
+@@ -687,7 +1497,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
  }
  
  // Two copies in local memory, used in turn: the RSX may still read the one the last present drew.
@@ -2410,7 +2414,7 @@ index 46d83dd..708dcd1 100644
  static void* overlay_mem[2];
  static u32 overlay_off[2], overlay_serial;
  static int overlay_cur;
-@@ -704,7 +1512,7 @@ static void present_overlay(const DevOverlay* o)
+@@ -704,7 +1515,7 @@ static void present_overlay(const DevOverlay* o)
          return;
      }
      size = (u32) o->w * o->h * 4;
@@ -2419,7 +2423,7 @@ index 46d83dd..708dcd1 100644
          return;
      }
      if (overlay_mem[0] == NULL) {
-@@ -728,16 +1536,206 @@ static void present_overlay(const DevOverlay* o)
+@@ -728,16 +1539,206 @@ static void present_overlay(const DevOverlay* o)
      t.height = o->h;
      t.levels = 1;
      t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
@@ -2627,7 +2631,7 @@ index 46d83dd..708dcd1 100644
      float tv_aspect = disp_aspect == VIDEO_ASPECT_16_9 ? 16.0f / 9.0f : 4.0f / 3.0f;
      float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      // A picture wider than the TV keeps the full width and loses height.
-@@ -751,20 +1749,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -751,20 +1752,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      uint64_t t0;
      int i;
  
@@ -2690,7 +2694,7 @@ index 46d83dd..708dcd1 100644
      dev_depth(false, GCM_NEVER + 7, false);
      dev_blend(false, GCM_ONE, GCM_ZERO, GCM_FUNC_ADD);
      dev_alpha_test(false, 0, 0);
-@@ -783,13 +1814,38 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -783,13 +1817,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      }
      dev_vertex_program((const u32(*)[4]) present_vp, present_vp_n, DEV_VP_SLOTS, present_vp_in, present_vp_out,
                         1);
@@ -2728,11 +2732,12 @@ index 46d83dd..708dcd1 100644
 +    }
 +    // A flip that comes before the last one was shown takes its place (and is counted once): the RSX waits for it.
 +    gcmSetWaitFlip(ctx);
++    ps3_present_trace_submit(flips_queued + 1, direct, vsync_set);
 +    gcmSetFlip(ctx, (u8) (direct ? scan_id((u32) scan_direct) : b));
      // The flip runs gcm's state reset.
      attr_valid = false;
      flush();
-@@ -803,7 +1859,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -803,7 +1863,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
          dev_debug_dump("display", flips_queued, disp_mem[b], disp_pitch, disp_w, disp_h);
      }
  #endif

@@ -6630,6 +6630,14 @@ static void pace_flip(u32 step)
 static u32 twin_pace_step; // 0: flips as v-sync takes them; else the slots between this frame's pictures
 
 volatile int ps3_present_kind; // 1: the picture being shown is an in-between one of twin frames, 2: a real one
+static int present_twin_reason; // -1: conventional present, -2: first Twin picture, otherwise twin_make's reason
+
+extern void ps3_present_trace_queued(u32 flip, u32 frame, int direct, int vsync, int twin_reason);
+
+void ps3_present_trace_submit(u32 flip, int direct, int vsync)
+{
+    ps3_present_trace_queued(flip, gx_frame, direct, vsync, present_twin_reason);
+}
 
 static void twin_flip(u32 k, const GxRsxScreen* screen)
 {
@@ -6972,6 +6980,7 @@ static void twin_frame(u32 xfb)
             mid = twin_make(k, words, &why);
             ps3_pace_stat[mid2 >= 0 ? 2 : 3] += ps3_uncapped && !dev_vsync();
         }
+        present_twin_reason = (int) why;
         twin_pace_step = dev_vsync() ? 0 : mid2 >= 0 ? 2 : 3;
         if (mid2 >= 0) {
             DevTarget target = efb_target;
@@ -7021,6 +7030,7 @@ static void twin_frame(u32 xfb)
         twin.cur++;
     } else {
         // Recording starts with the next frame.
+        present_twin_reason = -2;
         twin_pace_step = dev_vsync() ? 0 : 3;
         twin.old_ok = false;
         twin_flip(twin.shown, &screen);
@@ -7197,6 +7207,7 @@ void gx_rsx_present(u32 xfb)
 #endif
             stage_to(101);
             ps3_present_kind = 2;
+            present_twin_reason = -1;
             if (xfbs[i].scan != 0) {
                 const u32 k = (u32) xfbs[i].scan - 1;
 

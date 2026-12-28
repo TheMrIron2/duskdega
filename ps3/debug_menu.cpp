@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <cell/cell_fs.h>
 #include <cstdarg>
 #include <cstdio>
@@ -19,6 +20,7 @@
 #include "app_files.hpp"
 #include "font_terminus16.h"
 #include "lab.hpp"
+#include "present_trace.hpp"
 #include "replay.hpp"
 #include "reference_gx.h"
 #include "warp_bridge.hpp"
@@ -866,6 +868,10 @@ int effectiveMode() {
     return frameMode.load(std::memory_order_relaxed);
 }
 
+extern "C" int ps3_scene_hold(void) {
+    return sceneHold.load(std::memory_order_relaxed);
+}
+
 // 60 fps with twin frames (ps3/twin.h): the game and its painter run at 30 Hz and the RSX draws every paint twice.
 // Not while the internal resolution is not the TV's: then each frame is painted, interpolated, as before.
 static bool twinMode() {
@@ -926,18 +932,18 @@ extern "C" unsigned ps3_frame_interval(void) {
 
 // The perf heartbeat (reference_gx.c) prints this, so every log block says what the menu had set.
 extern "C" const char* ps3_menu_settings(void) {
-    static char line[760];
+    static char line[840];
     static char opts[256];
-    std::snprintf(opts, sizeof(opts), "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s", ps3_opt_grass ? "" : "grass off, ", ps3_opt_flower ? "" : "flower off, ",
+    std::snprintf(opts, sizeof(opts), "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s", ps3_opt_grass ? "" : "grass off, ", ps3_opt_flower ? "" : "flower off, ",
                   ps3_opt_minimap ? "" : "minimap off, ", ps3_opt_mixer ? "" : "mixer off, ",
                   ps3_opt_latesync ? "late sync, " : "", ps3_opt_mixskip == 2 ? "" : ps3_opt_mixskip == 1 ? "mixskip 1, " : "mixskip off, ",
                   ps3_opt_grass_spu ? "" : "grass on PPU, ", ps3_opt_mix_spu ? "" : "mixer on PPU, ", ps3_opt_pipeline ? "" : "RSX in step, ", ps3_opt_vtx_split ? "" : "large draws on PPU, ",
                   ps3_opt_skylast ? "" : "sky first, ", ps3_opt_scanout ? "" : "picture copied, ", ps3_opt_prepass ? "prepass, " : "", ps3_opt_cull == 2 ? "" : ps3_opt_cull ? "cull level only, " : "no culling, ",
-                  gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ",
-                  ps3_twin_wanted ? "twin frames, " : "");
-    std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s%s, v-sync %s, internal %up, output %up, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s",
+                  gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ");
+    std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s, scene hold %s, Twin enabled %d ready %d wanted %d, v-sync %s, internal %up, output %up, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s",
                   ps3::warp::currentStage(), ps3::warp::currentRoom(), opts, benchMode ? "BENCH (no limiter), " : "",
-                  FrameModeNames[frameMode.load()], sceneHold.load() ? " (held at 30 for a scene change)" : "",
+                  FrameModeNames[frameMode.load()], sceneHold.load() ? "on" : "off",
+                  ps3_opt_twin != 0, ps3_twin_ready != 0, ps3_twin_wanted != 0,
                   dev_vsync() ? "on" : "off", ps3_gx_render_height(), dev_output_height(), ps3_gx_call_lists() ? "on" : "off",
                   gx_rsx_scaled_copies() ? "scaled" : "native", gx_rsx_fp_compaction() ? "on" : "off",
                   gx_rsx_efb_tiling() ? "tiled" : "linear", gx_rsx_swizzle_all() ? "swizzled" : "linear",
@@ -1034,6 +1040,7 @@ bool wantsPad() {
 //   replay <tag>                 plays that recording the same way; replaystop ends either
 //   con <command>                the game's console (tp, spawn, camera, time, ...)
 //   status                       where the game is
+//   presenttrace <flips>         capture display timing and Twin diagnostics (0 saves early)
 //   exit                         back to the XMB
 namespace {
 char warpTag[48] = "";
@@ -1045,6 +1052,7 @@ int warpQuiet = 0, warpWaited = 0;
 void notify(const char* text) { postMessage(text, Warn); }
 
 void labFrame() {
+    ps3::presentTrace::poll();
     if (warpTag[0] == 0) {
         return;
     }
@@ -1294,6 +1302,14 @@ bool command(const char* line) {
         ps3_flicker_probe = std::sscanf(rest, "%d", &n1) == 1 ? n1 : 1200;
     } else if (!std::strcmp(cmd, "inddump")) {
         ps3_ind_dump = std::sscanf(rest, "%d", &n1) == 1 ? n1 : 8;
+    } else if (!std::strcmp(cmd, "presenttrace")) {
+        const char* end = rest + std::strlen(rest);
+        const auto result = std::from_chars(rest, end, n1);
+        if (result.ec == std::errc{} && result.ptr == end) {
+            ps3::presentTrace::command(n1);
+        } else {
+            std::puts("lab: usage presenttrace <flips> (0 saves early)");
+        }
     } else if (!std::strcmp(cmd, "titledump")) {
         ps3::icon::dumpTitleTextures();
     } else if (!std::strcmp(cmd, "iconmake")) {
