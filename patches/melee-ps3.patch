@@ -4261,7 +4261,7 @@ index 14cf3b9..6333ef0 100644
  // z in 0..1. kval, reg and the fog values are always taken from the config here.
  void tev_ref(const TevConfig* cfg, const float ras[2][4], const float tex[8][4], float depth, float out[4]);
 diff --git a/ps3/gx/vx_shared.h b/ps3/gx/vx_shared.h
-index 96caff8..53e133f 100644
+index 96caff86a..d30343daf 100644
 --- a/ps3/gx/vx_shared.h
 +++ b/ps3/gx/vx_shared.h
 @@ -6,6 +6,7 @@
@@ -4281,7 +4281,7 @@ index 96caff8..53e133f 100644
  
  // Then the blocks of the flags, then the count GX vertices of in_size bytes; 16-byte aligned each.
  typedef struct VxEntry {
-@@ -54,7 +57,10 @@ typedef struct VxShared {
+@@ -54,7 +57,11 @@ typedef struct VxShared {
      uint32_t tail;   // bytes the SPU has finished
      uint32_t done;   // entries it has finished
      uint32_t errors; // entries it skipped: bad sizes
@@ -4289,12 +4289,13 @@ index 96caff8..53e133f 100644
 +    // Dusklight PS3: decrementer ticks (79.8 MHz) the lighting took (vtx_light.h): gathering, math, writing back;
 +    // the vertices lit. Running totals.
 +    uint32_t light_ticks[3], light_verts;
-+    uint32_t spu_pad[25];
++    uint32_t busy_us, jobs; // total conversion time and draws, excluding ring wrap entries
++    uint32_t spu_pad[23];
  } __attribute__((aligned(128))) VxShared;
  
  #endif
 diff --git a/ps3/gx/vxjob.c b/ps3/gx/vxjob.c
-index 931ca5b..c3050b3 100644
+index 931ca5b29..123378066 100644
 --- a/ps3/gx/vxjob.c
 +++ b/ps3/gx/vxjob.c
 @@ -30,6 +30,10 @@ static const VtxLayout* sent_layout;
@@ -4308,10 +4309,26 @@ index 931ca5b..c3050b3 100644
  
  #ifdef GX_SPU_CHECK
  // Check build (host): each queued draw is also converted on the PPE, and compared once the SPU wrote it.
-@@ -152,13 +156,26 @@ void vx_drain(void)
+@@ -152,13 +156,42 @@ void vx_drain(void)
  #endif
  }
  
++void vx_worker_stats(u32* busy_us, u32* jobs, u32* errors)
++{
++    static u32 last_busy, last_jobs;
++    if (!running) {
++        *busy_us = *jobs = *errors = 0;
++        return;
++    }
++    const u32 count = __atomic_load_n(&sh->jobs, __ATOMIC_RELAXED);
++    const u32 busy = __atomic_load_n(&sh->busy_us, __ATOMIC_RELAXED);
++    *busy_us = busy - last_busy;
++    *jobs = count - last_jobs;
++    *errors = sh->errors;
++    last_busy = busy;
++    last_jobs = count;
++}
++
 +void vx_light_stats(u32 ticks[3], u32* verts)
 +{
 +    ticks[0] = sh->light_ticks[0];
@@ -4336,7 +4353,7 @@ index 931ca5b..c3050b3 100644
  
      if (!running || (ps3_diag.gx_ab & VX_AB_PPE) || ((uintptr_t) out & 15) != 0 || ((uintptr_t) out >> 32) != 0) {
          return false;
-@@ -185,8 +202,9 @@ bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8
+@@ -185,8 +218,9 @@ bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8
      new_layout = l != sent_layout || l->vcd_lo != sent_id[0] || l->vcd_hi != sent_id[1] || l->vat_a != sent_id[2] ||
                   l->vat_b != sent_id[3] || l->vat_c != sent_id[4];
      new_arrays = used != 0 && (!sent_arrays_ok || memcmp(&arr, &sent_arrays, sizeof(arr)) != 0);
@@ -4347,7 +4364,7 @@ index 931ca5b..c3050b3 100644
      size = (size + VX_ENTRY_ALIGN - 1) & ~(VX_ENTRY_ALIGN - 1);
      if (size > VX_MAX_ENTRY) {
          ps3_prof.spu_ppe++;
-@@ -214,7 +232,8 @@ bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8
+@@ -214,7 +248,8 @@ bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8
      e->out_ea = (u32) (uintptr_t) out;
      e->in_size = l->in_size;
      e->out_size = l->out_size;
@@ -4357,7 +4374,7 @@ index 931ca5b..c3050b3 100644
      vtx_default_midx(s, e->def);
      p = (u8*) (e + 1);
      if (new_layout) {
-@@ -236,6 +255,12 @@ bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8
+@@ -236,6 +271,12 @@ bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8
          sent_arrays = arr;
          sent_arrays_ok = true;
      }
@@ -4371,10 +4388,10 @@ index 931ca5b..c3050b3 100644
      publish(head + size);
      ps3_prof.spu_jobs++;
 diff --git a/ps3/gx/vxjob.h b/ps3/gx/vxjob.h
-index 043fca0..fec0c0a 100644
+index 043fca002..c961acb80 100644
 --- a/ps3/gx/vxjob.h
 +++ b/ps3/gx/vxjob.h
-@@ -13,6 +13,11 @@ bool vx_running(void);
+@@ -13,6 +13,12 @@ bool vx_running(void);
  // Queues the conversion of count vertices into out (the vertex ring, 16-byte aligned). False when the caller
  // converts on the PPE: the SPU is off or the draw is too large.
  bool vx_submit(const VtxLayout* l, const GpState* s, const u8* in, u32 count, u8* out);
@@ -4383,6 +4400,7 @@ index 043fca0..fec0c0a 100644
 +void vx_set_light(const VxLightBlock* b);
 +// Running totals of the SPU's lighting: decrementer ticks gathering, lighting, writing back; vertices lit.
 +void vx_light_stats(u32 ticks[3], u32* verts);
++void vx_worker_stats(u32* busy_us, u32* jobs, u32* errors);
  // Waits until the SPU has written every queued draw. The device calls it before each PUT move.
  void vx_drain(void);
  // The first vertex at or after verts whose offset is 16-byte aligned, while the SPU converts.
@@ -4410,7 +4428,7 @@ index 5bdc63f..3619d35 100644
          OSReport("vx: SPU setup failed (%08x)\n", (u32) r);
          return false;
 diff --git a/ps3/gx/vxspu.c b/ps3/gx/vxspu.c
-index e8e3eaa..978cb1e 100644
+index e8e3eaaa9..1ac223e16 100644
 --- a/ps3/gx/vxspu.c
 +++ b/ps3/gx/vxspu.c
 @@ -12,34 +12,470 @@
@@ -4953,16 +4971,35 @@ index e8e3eaa..978cb1e 100644
      for (v0 = 0; v0 < e->count; v0 += chunk) {
          run_chunk(e, p, v0, e->count - v0 < chunk ? e->count - v0 : chunk);
      }
-@@ -115,7 +567,7 @@ void vx_spu_main(uint32_t shared_ea)
+@@ -100,7 +552,7 @@ static int run_entry(const VxEntry* e)
+ 
+ void vx_spu_main(uint32_t shared_ea)
+ {
+-    uint32_t tail = 0, done = 0, errors = 0;
++    uint32_t tail = 0, done = 0, errors = 0, remainder_ticks = 0;
+ 
+     vxio_get(&sh_in, shared_ea, 128);
+     for (;;) {
+@@ -115,7 +567,8 @@ void vx_spu_main(uint32_t shared_ea)
          off = tail % VX_RING_SIZE;
          n = head - tail;
          n = n < VX_RING_SIZE - off ? n : VX_RING_SIZE - off;
 -        n = n < sizeof(win) ? n : sizeof(win);
 +        n = n < 2 * VX_MAX_ENTRY ? n : 2 * VX_MAX_ENTRY;
++        const uint32_t start = vxio_ticks();
          vxio_get(win, sh_in.ring_ea + off, n);
          while (used + sizeof(VxEntry) <= n) {
              const VxEntry* e = (const VxEntry*) (win + used);
-@@ -145,6 +597,10 @@ void vx_spu_main(uint32_t shared_ea)
+@@ -140,11 +593,19 @@ void vx_spu_main(uint32_t shared_ea)
+             }
+             used += e->size;
+             done++;
++            sh_out.jobs++;
+         }
++        const uint32_t ticks = start - vxio_ticks() + remainder_ticks;
++        sh_out.busy_us += ticks / 80;
++        remainder_ticks = ticks % 80;
+         tail += used;
          sh_out.tail = tail;
          sh_out.done = done;
          sh_out.errors = errors;

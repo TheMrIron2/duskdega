@@ -1,4 +1,5 @@
 #include "reference_gx.h"
+#include "spujob.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -10,6 +11,7 @@
 #include "gx/fpgen.h"
 #include "gx/gp.h"
 #include "gx/rsxdev.h"
+#include "gx/vxjob.h"
 #include "gx_pipe.h"
 #include "os/diag.h"
 #include "os/intr.h"
@@ -18,6 +20,7 @@
 #include "os/udplog.h"
 
 extern void ps3_report_runtime_memory(const char* phase);
+extern void ps3_thp_profile_report(unsigned window, uint64_t span, uint64_t ticks_per_ms);
 
 static uintptr_t arena_base;
 static size_t arena_size;
@@ -158,13 +161,11 @@ void ps3_game_profile_report(unsigned n, unsigned frames, unsigned long long tic
 void ps3_mixer_profile_report(unsigned n, unsigned long long ticks_per_ms, unsigned long long span);
 extern uint64_t ps3_vtx_ticks[4];
 extern uint32_t ps3_phase_count[5], ps3_cull_draws, ps3_cull_resets;
-void ps3_spujob_cull_stats(uint32_t* in, uint32_t* kept);
 extern uint32_t ps3_twin_count[8], ps3_twin_stat[8], ps3_twin_part[4], ps3_map_stat[6], ps3_map_bytes, ps3_gx_repeat_stat[3];
 extern uint64_t ps3_stage_ns[102], ps3_stage_pixels[102];
 extern uint32_t ps3_stage_frames;
 const char* ps3_stage_name(int id);
 extern uint32_t ps3_vtx_verts[4], ps3_vtx_count[4], ps3_vtx_stale, ps3_vtx_stale_verts;
-void ps3_spujob_stats(int q, uint32_t* busy_us, uint32_t* jobs, uint32_t* errors);
 void ps3_report_memory_free(unsigned n);
 extern uint32_t ps3_gp_publishes, ps3_gp_wakes;
 extern unsigned ps3_interp_recorded, ps3_interp_blends, ps3_interp_wrong;
@@ -651,11 +652,33 @@ void ps3_perf_heartbeat(void)
         ps3_mixer_profile_report(n, tb_ms, span);
         {
             uint32_t busy_us, jobs, errors;
+            uint32_t spu_busy[SPUQ_COUNT], spu_jobs[SPUQ_COUNT], spu_errors[SPUQ_COUNT];
+            uint32_t vx_busy, vx_jobs, vx_errors;
 
-            ps3_spujob_stats(1, &busy_us, &jobs, &errors);
+            for (int q = 0; q < SPUQ_COUNT; ++q) {
+                ps3_spujob_stats(q, &spu_busy[q], &spu_jobs[q], &spu_errors[q]);
+            }
+            vx_worker_stats(&vx_busy, &vx_jobs, &vx_errors);
+            #define US_SECOND(us) ((unsigned)((us) * 1000ull * tb_ms / span))
+            printf("perf %u: SPE work us/s (jobs in window): jobs %u (%u), audio %u (%u), cull %u (%u), "
+                   "twin %u (%u), matrix/movie %u (%u), vertex %u (%u); vertex errors %u total\n", n,
+                   US_SECOND(spu_busy[SPUQ_MAIN]), spu_jobs[SPUQ_MAIN],
+                   US_SECOND(spu_busy[SPUQ_AUDIO]), spu_jobs[SPUQ_AUDIO],
+                   US_SECOND(spu_busy[SPUQ_GP]), spu_jobs[SPUQ_GP],
+                   US_SECOND(spu_busy[SPUQ_TWIN]), spu_jobs[SPUQ_TWIN],
+                   US_SECOND(spu_busy[SPUQ_MTX]), spu_jobs[SPUQ_MTX],
+                   US_SECOND(vx_busy), vx_jobs, vx_errors);
+            #undef US_SECOND
+            ps3_thp_profile_report(n, span, tb_ms);
+
+            busy_us = spu_busy[SPUQ_AUDIO];
+            jobs = spu_jobs[SPUQ_AUDIO];
+            errors = spu_errors[SPUQ_AUDIO];
             printf("perf %u: audio SPU: %u jobs, %u us busy per second, %u errors in all\n", n, jobs,
                    (unsigned)(busy_us * 1000ull * tb_ms / span), errors);
-            ps3_spujob_stats(0, &busy_us, &jobs, &errors);
+            busy_us = spu_busy[SPUQ_MAIN];
+            jobs = spu_jobs[SPUQ_MAIN];
+            errors = spu_errors[SPUQ_MAIN];
             ps3_report_memory_free(n);
             {
                 uint32_t f = frames ? frames : 1;
@@ -689,13 +712,17 @@ void ps3_perf_heartbeat(void)
                     }
                 }
                 {
-                    uint32_t in, kept, us, jobs, errs;
+                    uint32_t in, kept;
+                    extern uint32_t ps3_cull_waits;
+                    extern uint64_t ps3_cull_wait_ticks;
+                    const uint32_t waits = __atomic_exchange_n(&ps3_cull_waits, 0, __ATOMIC_RELAXED);
+                    const uint64_t wait_ticks = __atomic_exchange_n(&ps3_cull_wait_ticks, 0, __ATOMIC_RELAXED);
 
                     ps3_spujob_cull_stats(&in, &kept);
-                    ps3_spujob_stats(2, &us, &jobs, &errs);
                     printf("perf %u: culling SPU: per frame %u lists, %u triangles in, %u kept (%u%%), %u us; %u arena "
-                           "restarts, %u errors\n", n, ps3_cull_draws / f, in / f, kept / f, in ? kept * 100 / in : 0,
-                           us / f, ps3_cull_resets, errs);
+                           "restarts, %u errors; GP waited %u times (%u us/frame)\n", n, ps3_cull_draws / f, in / f,
+                           kept / f, in ? kept * 100 / in : 0, spu_busy[SPUQ_GP] / f, ps3_cull_resets,
+                           spu_errors[SPUQ_GP], waits, (unsigned)(wait_ticks * 1000 / tb_ms / f));
                     ps3_cull_draws = 0;
                 }
                 if (ps3_stage_frames != 0) {
@@ -747,8 +774,10 @@ void ps3_perf_heartbeat(void)
             {
                 const uint32_t f = frames ? frames : 1;
 
-                ps3_spujob_stats(4, &busy_us, &jobs, &errors);
-                printf("perf %u: matrix SPU: per frame %u jobs, %u matrices, %u us (%u matrices on the main thread); %u "
+                busy_us = spu_busy[SPUQ_MTX];
+                jobs = spu_jobs[SPUQ_MTX];
+                errors = spu_errors[SPUQ_MTX];
+                printf("perf %u: matrix SPU: per frame %u jobs including movie decode, %u matrices, %u us (%u matrices on the main thread); %u "
                        "errors; the GP waited %u times, %u us; checked %u, %u wrong\n", n, jobs / f, ps3_mtx_stat[0] / f,
                        busy_us / f, ps3_mtx_stat[1] / f, errors, gp_mtx_waits / f,
                        (unsigned)(gp_mtx_wait_ticks * 1000ull / tb_ms / f), ps3_mtx_stat[2], ps3_mtx_stat[3]);

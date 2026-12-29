@@ -71,7 +71,7 @@ static SpuJob job __attribute__((aligned(128)));
 
 int main(uint64_t arg)
 {
-    uint32_t shared_ea = (uint32_t) arg, tail = 0, busy_ticks = 0;
+    uint32_t shared_ea = (uint32_t) arg, tail = 0, remainder_ticks = 0;
 
     spu_write_decrementer(0xFFFFFFFF);
     for (;;) {
@@ -121,19 +121,25 @@ int main(uint64_t arg)
                 sh_out.errors++;
             }
             break;
+        case SPUJOB_THP:
+            if (!job_thp(job.a[0])) {
+                sh_out.errors++;
+            }
+            break;
 #endif
         default:
             sh_out.errors++;
             break;
         }
-        busy_ticks += t0 - spu_read_decrementer();
+        uint32_t ticks = t0 - spu_read_decrementer() + remainder_ticks;
+        sh_out.busy_us += ticks / TICKS_PER_US;
+        remainder_ticks = ticks % TICKS_PER_US;
         tail++;
         sh_out.tail = tail;
 #ifdef CULL_SPU
         sh_out.cull_in = cull_in;
         sh_out.cull_kept = cull_kept;
 #endif
-        sh_out.busy_us = busy_ticks / TICKS_PER_US;
         // After the job's own transfers: each is complete before the next one starts.
         job_put(&sh_out, shared_ea + 128, 128);
     }

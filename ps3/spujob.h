@@ -16,6 +16,7 @@ enum {
     SPUJOB_CULL = 3,  // a[0]: a CullJob's address
     SPUJOB_PTCL = 5,  // a[0]: a PtclJob's address
     SPUJOB_MTX = 6,   // a[0]: a MtxJob's address
+    SPUJOB_THP = 7,   // a[0]: a ThpJob's address
     SPUJOB_TWIN = 4,  // a[0]: a TwinJob's address, a[1]: its TwinResult's (twin.h; the twin SPU only)
 };
 
@@ -36,6 +37,21 @@ typedef struct SpuJobShared {
     uint32_t cull_in, cull_kept; // triangles
     uint32_t spu_pad[27];
 } __attribute__((aligned(128))) SpuJobShared;
+
+// Compressed movie frame in main memory and three GX I8 planes. The decoder writes one MCU row per DMA.
+#define THP_SPU_INPUT_MAX (96u * 1024u)
+#define THP_SPU_WIDTH_MAX 1024u
+typedef struct ThpJob {
+    uint32_t input_ea, input_size;
+    uint32_t y_ea, u_ea, v_ea;
+    uint32_t width, height;
+    uint32_t result_ea;
+} __attribute__((aligned(16))) ThpJob;
+
+typedef struct ThpResult {
+    int32_t status;
+    uint32_t pad[3];
+} __attribute__((aligned(16))) ThpResult;
 
 // ---- Grass ------------------------------------------------------------------------------------------------------
 // One blade of grass: its model matrix and what its colour is made from (d_grass.inc blade_amb_color).
@@ -154,7 +170,7 @@ typedef struct CullJob {
     float m2[3][4];          // the same for the in-between frame
 } __attribute__((aligned(128))) CullJob;
 
-// Each queue has an SPU thread of its own and exactly one PPU thread that submits to it.
+// Each queue has its own SPU thread. The matrix queue also accepts jobs from the movie decoder.
 enum { SPUQ_MAIN = 0, SPUQ_AUDIO = 1, SPUQ_GP = 2, SPUQ_TWIN = 3, SPUQ_MTX = 4, SPUQ_COUNT };
 
 #ifdef __cplusplus

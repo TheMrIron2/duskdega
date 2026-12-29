@@ -232,8 +232,16 @@ ps3_add_spu_image(ps3_spujob NAME job_spu
             "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_grass.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_ptcl.c"
             "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_mtx.c"
+            "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_thp.cpp"
+            "${AURORA_SOURCE_DIR}/lib/dolphin/thp/THPDec.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/spu/fastmem.c"
-    LIBS sputhread)
+    CFLAGS -DTARGET_PC=1 "-I${AURORA_SOURCE_DIR}/include"
+    LIBS sputhread m)
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/spu/job_spu/job_thp.cpp.o" APPEND DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/spujob.h" "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_spu.h"
+    "${AURORA_SOURCE_DIR}/include/dolphin/thp.h")
+add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/spu/job_spu/THPDec.cpp.o" APPEND DEPENDS
+    "${AURORA_SOURCE_DIR}/include/dolphin/thp.h")
 # The triangle culling's SPU: a big list's corners fill most of its local store.
 set(PS3_CULL_MAIN "${CMAKE_CURRENT_BINARY_DIR}/cull_main.c")
 file(WRITE "${PS3_CULL_MAIN}" "#define CULL_SPU 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c\"\n")
@@ -267,7 +275,7 @@ endforeach()
 
 add_executable(dusklight_ps3_bootstrap
     bootstrap.cpp app_files.cpp debug_menu.cpp replay.cpp lab.cpp lab_link.c log_tee.c rsx_display.cpp aurora_gx_fifo.cpp gx_display_copy.cpp
-    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp
+    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSContext.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMessage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMutex.cpp"

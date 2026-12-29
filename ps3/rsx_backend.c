@@ -4511,12 +4511,19 @@ volatile int ps3_opt_cull = 2; // 0 off, 1 the solid level only, 2 every cached 
 static u8* cull_arena;
 static u32 cull_at, cull_gen = 1, cull_seq, cull_rebuilt_frame, cull_rebuilt;
 u32 ps3_cull_draws, ps3_cull_resets;
+u32 ps3_cull_waits;
+uint64_t ps3_cull_wait_ticks;
 
 // Before anything goes to the RSX: the index lists it will read must be written.
 static void cull_drain(void)
 {
     if (cull_seq != 0) {
-        ps3_spujob_wait(SPUQ_GP, cull_seq);
+        if (!ps3_spujob_done(SPUQ_GP, cull_seq)) {
+            const uint64_t start = ps3_prof_now();
+            ps3_spujob_wait(SPUQ_GP, cull_seq);
+            __atomic_fetch_add(&ps3_cull_wait_ticks, ps3_prof_now() - start, __ATOMIC_RELAXED);
+            __atomic_fetch_add(&ps3_cull_waits, 1, __ATOMIC_RELAXED);
+        }
         cull_seq = 0;
     }
 }

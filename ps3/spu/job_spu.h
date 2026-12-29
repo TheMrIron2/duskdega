@@ -4,6 +4,9 @@
 
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
 // Blocking transfers between local store and main memory; 16-byte aligned addresses, sizes multiples of 16.
 void job_get(void* ls, uint32_t ea, uint32_t size);
 void job_put(const void* ls, uint32_t ea, uint32_t size);
@@ -16,7 +19,12 @@ int job_ptcl(uint32_t job_ea);
 int job_audio(uint32_t job_ea);
 int job_cull(uint32_t job_ea);
 int job_mtx(uint32_t job_ea);
+int job_thp(uint32_t job_ea);
 int job_twin(uint32_t job_ea, uint32_t res_ea);
 extern uint32_t cull_in, cull_kept;
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

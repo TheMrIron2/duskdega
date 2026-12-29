@@ -24,6 +24,7 @@
 #include "present_trace.hpp"
 #include "replay.hpp"
 #include "reference_gx.h"
+#include "thp_profile.hpp"
 #include "warp_bridge.hpp"
 #include "xmb_icon.hpp"
 
@@ -457,6 +458,8 @@ enum Row {
     RowReverb,
     RowScreenshot,
     RowPresentTrace,
+    RowMovieDecoder,
+    RowCulling,
     RowRegion,
     RowMap,
     RowRoom,
@@ -469,7 +472,7 @@ enum Row {
 };
 
 constexpr const char* RowNames[] = {"Resume",      "Frame rate", "V-sync",   "Internal res", "Output res",   "FPS counter",
-                                    "Reverb",     "Screenshot", "Present trace", "Region", "Map", "Room",
+                                    "Reverb",     "Screenshot", "Present trace", "Movie decoder", "Tri culling", "Region", "Map", "Room",
                                     "Spawn point", "Layer",      "Warp now", "Restart game", "Exit to XMB"};
 static_assert(sizeof(RowNames) / sizeof(RowNames[0]) == RowCount, "a name for each row");
 
@@ -549,6 +552,8 @@ void rowValue(int r, char* out, size_t size) {
         std::snprintf(out, size, "%s", ps3::presentTrace::active() ? "Recording" :
                       traceGpuProfile ? "Flips + GPU" : "Flips only");
         break;
+    case RowMovieDecoder: std::snprintf(out, size, "%s", ps3::thp::spuEnabled() ? "SPE (test)" : "PPU"); break;
+    case RowCulling: std::snprintf(out, size, "%s", ps3_opt_cull == 2 ? "All cached lists" : ps3_opt_cull == 1 ? "Level only" : "Off"); break;
     case RowReverb: std::snprintf(out, size, "%s", ps3::warp::reverb() ? "On" : "Off"); break;
     case RowRegion: std::snprintf(out, size, "%s", regionName(regionIdx)); break;
     case RowMap: std::snprintf(out, size, "%s", mapName(regionIdx, mapIdx)); break;
@@ -710,6 +715,8 @@ void change(int dir) {
         traceGpuProfile = !traceGpuProfile;
         break;
     case RowReverb: ps3::warp::setReverb(!ps3::warp::reverb()); break;
+    case RowMovieDecoder: ps3::thp::setSpuEnabled(!ps3::thp::spuEnabled()); break;
+    case RowCulling: ps3_opt_cull = (ps3_opt_cull + dir + 3) % 3; break;
     case RowRegion: regionIdx += dir; mapIdx = roomIdx = pointIdx = 0; break;
     case RowMap: mapIdx += dir; roomIdx = pointIdx = 0; break;
     case RowRoom: roomIdx += dir; pointIdx = 0; break;

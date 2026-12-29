@@ -86,9 +86,47 @@ The log records two transitions to `S_MV000` where the movie player
 reports a failed THP initialization. The PS3 build was linking a stub.
 The replacement links Aurora's THP video and audio decoders. A host test
 decoded all 3,778 frames of the 608×448, 29.97 fps title movie and read
-its 32 kHz audio from the USA disc image. Before recording three loops,
-verify that the movie plays through, returns to the title screen, and
-can be skipped on a second pass.
+its 32 kHz audio from the USA disc image. The next console run completed
+four movie transitions and returned to the title screen each time.
+
+#### Movie cadence and SPE work
+
+At 1080/1080, seconds 89–198 of `presenttrace-132568593920.csv` sit inside
+the first movie. The trace has 6,533 flips and no estimated repeated
+refreshes in that interval. Movie motion was visibly choppy on console.
+The flip log measures TV refresh cadence. It cannot count distinct
+decoded movie pictures, because Twin can flip twice from the same
+game frame and the movie player can draw its last decoded picture again.
+
+In steady movie playback, the log reports no triangle culling, matrix,
+or general jobs. Audio takes about 5,300 µs/s on its SPE, and Twin
+reports about 63 µs per game frame. The vertex worker still receives
+about two jobs per game frame. The older log counts those jobs without
+timing them. In the first rendered title pass (`perf 5–43`), culling's
+median window processes about 22,700 triangles per frame, keeps 15%,
+and takes 5.2 ms per frame, roughly 15% of one SPE at 29.4 game
+frames/s. Its net effect on frame time still needs an on/off comparison.
+Use SELECT → Capture → Tri culling and compare the same rendered title
+cuts with All cached lists and Off. The culling line also measures how
+often the graphics thread reaches a flush before the culling worker
+finishes, and how long it waits.
+
+The heartbeat reports work time and completed jobs for all six SPEs.
+Work time includes transfers inside jobs and excludes idle polling.
+The THP line reports unique pictures drawn, skipped source frames, empty
+video requests, and mean/maximum times for disc reads, PPU and SPE video
+decoding, audio decoding, and the GX movie draw. The experimental decoder
+shares the matrix worker and writes 16-line strips of GX I8 luma and
+chroma tiles. The host strip decoder matched the previous decoder byte
+for byte on all 3,778 frames. The largest compressed picture was 40,836
+bytes, within the SPE worker's 96 KiB input limit.
+
+For a console comparison, keep the same output mode and let one movie
+loop run with the default PPU decoder. Then select SPE (test) under
+SELECT → Capture → Movie decoder for the next loop. Compare steady
+movie windows with the menu closed. Use unique pictures/s and empty
+requests to judge motion, and the decoder and disc timings to locate
+stalls. The movie's source rate is 29.97 fps, or 33.37 ms per picture.
 
 #### Remote capture
 

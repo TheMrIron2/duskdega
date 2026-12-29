@@ -95,10 +95,16 @@ void ps3_spujob_init(void)
 
 uint32_t ps3_spujob_submit(int q, const SpuJob* job)
 {
+    static int matrix_submit_lock;
     uint32_t head;
 
     if (state_q[q] != 1) {
         return 0;
+    }
+    if (q == SPUQ_MTX) {
+        while (__atomic_exchange_n(&matrix_submit_lock, 1, __ATOMIC_ACQUIRE)) {
+            sysUsleep(20);
+        }
     }
     head = shared_q[q].head;
     // The ring holds jobs the SPU has not finished.
@@ -107,6 +113,9 @@ uint32_t ps3_spujob_submit(int q, const SpuJob* job)
     }
     ring_q[q][head % SPUJOB_RING] = *job;
     __atomic_store_n(&shared_q[q].head, head + 1, __ATOMIC_RELEASE);
+    if (q == SPUQ_MTX) {
+        __atomic_store_n(&matrix_submit_lock, 0, __ATOMIC_RELEASE);
+    }
     return head + 1;
 }
 
