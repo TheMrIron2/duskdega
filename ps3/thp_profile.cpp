@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <mutex>
 
 namespace {
@@ -17,6 +18,13 @@ struct Timing {
 std::array<Timing, static_cast<unsigned>(ps3::thp::Step::Count)> timings;
 std::mutex timingsMutex;
 std::atomic<bool> useSpu{false};
+std::atomic<bool> spuFailed{false};
+// Persist after a timeout so a late DMA cannot write into freed movie buffers or a recycled thread stack.
+constexpr unsigned MaxLuma = THP_SPU_WIDTH_MAX * THP_SPU_HEIGHT_MAX;
+alignas(128) unsigned char spuInput[THP_SPU_INPUT_MAX];
+alignas(128) unsigned char spuY[MaxLuma], spuU[MaxLuma / 4], spuV[MaxLuma / 4];
+alignas(128) ThpJob spuJob;
+alignas(128) ThpResult spuResult;
 unsigned pictures, skipped, empty;
 int lastPicture = -1;
 }
@@ -50,7 +58,7 @@ void starved() {
 }
 
 bool spuEnabled() {
-    return useSpu.load(std::memory_order_relaxed);
+    return useSpu.load(std::memory_order_relaxed) && !spuFailed.load(std::memory_order_relaxed);
 }
 
 void setSpuEnabled(bool enabled) {
@@ -59,18 +67,32 @@ void setSpuEnabled(bool enabled) {
 
 int decode(const void* input, unsigned size, void* y, void* u, void* v, void* work, unsigned width, unsigned height) {
     const auto address = [](const void* p) { return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(p)); };
-    const auto inputAddress = address(input);
     auto start = ps3_perf_now();
-    if (spuEnabled() && size != 0 && size <= THP_SPU_INPUT_MAX - (inputAddress & 15u) && width <= THP_SPU_WIDTH_MAX) {
-        ThpResult result{-1, {}};
-        const ThpJob thpJob{inputAddress, size, address(y), address(u), address(v), width, height, address(&result)};
-        const SpuJob job{SPUJOB_THP, {address(&thpJob)}};
-        if (const auto seq = ps3_spujob_submit(SPUQ_MTX, &job)) {
-            ps3_spujob_sleep(SPUQ_MTX, seq);
+    if (spuEnabled() && size != 0 && size <= sizeof(spuInput) && width <= THP_SPU_WIDTH_MAX &&
+        height <= THP_SPU_HEIGHT_MAX) {
+        std::memcpy(spuInput, input, size);
+        spuResult = {-1, THP_JOB_QUEUED, {}};
+        spuJob = {address(spuInput), size, address(spuY), address(spuU), address(spuV), width, height, address(&spuResult)};
+        const int run = ps3_spujob_run_thp(&spuJob);
+        if (run > 0 && __atomic_load_n(&spuResult.status, __ATOMIC_RELAXED) == 0) {
+            const auto luma = width * height;
+            std::memcpy(y, spuY, luma);
+            std::memcpy(u, spuU, luma / 4);
+            std::memcpy(v, spuV, luma / 4);
             sample(Step::VideoSpu, ps3_perf_now() - start);
-            if (__atomic_load_n(&result.status, __ATOMIC_RELAXED) == 0) {
-                return 0;
-            }
+            return 0;
+        }
+        if (run < 0) {
+            spuFailed.store(true, std::memory_order_relaxed);
+            const unsigned phase = __atomic_load_n(&spuResult.phase, __ATOMIC_RELAXED);
+            std::printf("THP: SPE timeout (phase %u, %u input bytes); using PPU for the rest of this launch\n", phase, size);
+        } else if (run > 0) {
+            spuFailed.store(true, std::memory_order_relaxed);
+            std::printf("THP: SPE decoder returned %d for %u input bytes; using PPU for the rest of this launch\n",
+                        __atomic_load_n(&spuResult.status, __ATOMIC_RELAXED), size);
+        }
+        if (run != 0) {
+            sample(Step::VideoSpu, ps3_perf_now() - start);
             start = ps3_perf_now();
         }
     }

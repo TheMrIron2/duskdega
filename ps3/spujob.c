@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include <lv2/spu.h>
+#include <sys/event.h>
 #include <sys/spu.h>
 #include <sys/systime.h>
 #include <sys/thread.h>
@@ -16,6 +17,9 @@ extern const unsigned char job_spu_bin[], cull_spu_bin[], twin_spu_bin[], audio_
 static SpuJobShared shared_q[SPUQ_COUNT];
 static SpuJob ring_q[SPUQ_COUNT][SPUJOB_RING];
 static int state_q[SPUQ_COUNT]; // 0 not started, 1 running, -1 failed
+static int matrix_submit_lock;
+static bool movie_busy;
+static sys_event_queue_t movie_exceptions;
 
 static sysSpuImage image, cull_image, twin_image, audio_image;
 
@@ -42,6 +46,10 @@ void ps3_spu_stop_all(void)
         printf("spujob: SPU group %d of %d stopped (%08x, %08x)\n", i + 1, all_count, (unsigned) r, (unsigned) d);
     }
     all_count = 0;
+    if (movie_exceptions != 0) {
+        sysEventQueueDestroy(movie_exceptions, SYS_EVENT_QUEUE_FORCE_DESTROY);
+        movie_exceptions = 0;
+    }
 }
 
 static bool start(int q)
@@ -62,6 +70,14 @@ static bool start(int q)
     sysSpuThreadArgumentInitialize(arg);
     arg.arg0 = (u64) (uintptr_t) &shared_q[q];
     r = r != 0 ? r : sysSpuThreadInitialize(&threads[q], groups[q], 0, q == SPUQ_TWIN ? &twin_image : q == SPUQ_GP ? &cull_image : q == SPUQ_AUDIO ? &audio_image : &image, &tattr, &arg);
+    if (r == 0 && q == SPUQ_MTX) {
+        sys_event_queue_attr_t attr = {SYS_EVENT_QUEUE_FIFO, SYS_EVENT_QUEUE_PPU, "thp"};
+        if (sysEventQueueCreate(&movie_exceptions, &attr, SYS_EVENT_QUEUE_KEY_LOCAL, 4) == 0 &&
+            sysSpuThreadGroupConnectEvent(groups[q], movie_exceptions, SPU_THREAD_GROUP_EVENT_EXCEPTION) != 0) {
+            sysEventQueueDestroy(movie_exceptions, SYS_EVENT_QUEUE_FORCE_DESTROY);
+            movie_exceptions = 0;
+        }
+    }
     r = r != 0 ? r : sysSpuThreadGroupStart(groups[q]);
     if (r != 0) {
         printf("spujob: SPU setup failed (%08x)\n", (unsigned) r);
@@ -93,35 +109,90 @@ void ps3_spujob_init(void)
     }
 }
 
+static uint32_t publish(int q, uint32_t head, const SpuJob* job)
+{
+    ring_q[q][head % SPUJOB_RING] = *job;
+    __atomic_store_n(&shared_q[q].head, head + 1, __ATOMIC_RELEASE);
+    return head + 1;
+}
+
+static void lock_matrix(void)
+{
+    while (__atomic_exchange_n(&matrix_submit_lock, 1, __ATOMIC_ACQUIRE)) {
+        sysUsleep(20);
+    }
+}
+
+static void unlock_matrix(void)
+{
+    __atomic_store_n(&matrix_submit_lock, 0, __ATOMIC_RELEASE);
+}
+
 uint32_t ps3_spujob_submit(int q, const SpuJob* job)
 {
-    static int matrix_submit_lock;
-    uint32_t head;
-
-    if (state_q[q] != 1) {
+    if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
         return 0;
     }
     if (q == SPUQ_MTX) {
-        while (__atomic_exchange_n(&matrix_submit_lock, 1, __ATOMIC_ACQUIRE)) {
-            sysUsleep(20);
+        lock_matrix();
+        if (movie_busy || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1) {
+            unlock_matrix();
+            return 0;
         }
     }
-    head = shared_q[q].head;
+    const uint32_t head = shared_q[q].head;
     // The ring holds jobs the SPU has not finished.
     while (head - __atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) >= SPUJOB_RING) {
         sysUsleep(20);
     }
-    ring_q[q][head % SPUJOB_RING] = *job;
-    __atomic_store_n(&shared_q[q].head, head + 1, __ATOMIC_RELEASE);
+    const uint32_t seq = publish(q, head, job);
     if (q == SPUQ_MTX) {
-        __atomic_store_n(&matrix_submit_lock, 0, __ATOMIC_RELEASE);
+        unlock_matrix();
     }
-    return head + 1;
+    return seq;
+}
+
+int ps3_spujob_run_thp(const ThpJob* thp)
+{
+    const int q = SPUQ_MTX;
+    lock_matrix();
+    const uint32_t head = shared_q[q].head;
+    if (movie_busy || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1 ||
+        head != __atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE)) {
+        unlock_matrix();
+        return 0;
+    }
+    movie_busy = true;
+    const SpuJob job = {SPUJOB_THP, {(uint32_t)(uintptr_t)thp}};
+    const uint32_t seq = publish(q, head, &job);
+    unlock_matrix();
+
+    const uint64_t start = sysGetSystemTime();
+    while (!ps3_spujob_done(q, seq) && sysGetSystemTime() - start < 150000) {
+        sysUsleep(50);
+    }
+
+    lock_matrix();
+    const int done = ps3_spujob_done(q, seq);
+    if (!done) {
+        // The movie was the only outstanding job, so future matrix submissions can fall back to the PPU.
+        __atomic_store_n(&state_q[q], -1, __ATOMIC_RELEASE);
+    }
+    movie_busy = false;
+    unlock_matrix();
+    if (!done && movie_exceptions != 0) {
+        sys_event_t event;
+        if (sysEventQueueReceive(movie_exceptions, &event, 1000) == 0) {
+            printf("THP: SPE exception event %llx %llx %llx %llx\n", (unsigned long long)event.source,
+                   (unsigned long long)event.data1, (unsigned long long)event.data2, (unsigned long long)event.data3);
+        }
+    }
+    return done ? 1 : -1;
 }
 
 int ps3_spujob_done(int q, uint32_t seq)
 {
-    return state_q[q] == 1 && (int32_t) (__atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) - seq) >= 0;
+    return seq != 0 && (int32_t) (__atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) - seq) >= 0;
 }
 
 void ps3_spujob_wait(int q, uint32_t seq)
@@ -129,7 +200,7 @@ void ps3_spujob_wait(int q, uint32_t seq)
     // The audio thread gives its hardware thread away at once; the main thread expects short waits.
     unsigned spins = q == SPUQ_AUDIO ? 2000 : 0;
 
-    if (state_q[q] != 1) {
+    if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
         return;
     }
     while ((int32_t) (__atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) - seq) < 0) {
@@ -148,7 +219,7 @@ void ps3_spujob_sleep(int q, uint32_t seq)
     static uint32_t last_us[SPUQ_COUNT];
     const uint32_t before = shared_q[q].busy_us;
 
-    if (state_q[q] != 1) {
+    if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
         return;
     }
     if (last_us[q] > 20 && last_us[q] < 2000 && !ps3_spujob_done(q, seq)) {

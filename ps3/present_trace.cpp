@@ -1,11 +1,14 @@
 #include "present_trace.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
+#include <fcntl.h>
 #include <memory>
 #include <new>
 #include <string>
+#include <unistd.h>
 #include <utility>
 
 #include "app_files.hpp"
@@ -83,9 +86,21 @@ unsigned long long elapsedUs(uint64_t ticks) {
 }
 
 bool save() {
-    const std::string path = ps3::app::gameDirectory() + "/presenttrace-" + std::to_string(started) + ".csv";
-    auto* out = std::fopen(path.c_str(), "wb");
+    const std::string base = ps3::app::gameDirectory() + "/presenttrace-" + std::to_string(started);
+    std::string path = base + ".csv";
+    int file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    for (unsigned suffix = 1; file < 0 && errno == EEXIST && suffix < 1000; ++suffix) {
+        path = base + "-" + std::to_string(suffix) + ".csv";
+        file = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL, 0644);
+    }
+    if (file < 0) {
+        std::printf("lab: could not create %s (errno %d)\n", path.c_str(), errno);
+        return false;
+    }
+    auto* out = ::fdopen(file, "wb");
     if (out == nullptr) {
+        ::close(file);
+        ::unlink(path.c_str());
         std::printf("lab: could not open %s\n", path.c_str());
         return false;
     }

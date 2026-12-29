@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "rsx_display.hpp"
+#include "present_trace.hpp"
 
 extern "C" {
 int ps3_log_tee_add(int fd);
@@ -233,6 +234,13 @@ void poll() {
     lastPoll.store(sysGetSystemTime());
     checkSystemEvents();
     if (exitRequested) {
+        if (ps3::presentTrace::active()) {
+            ps3::presentTrace::command(0);
+            const auto deadline = sysGetSystemTime() + 25000;
+            while (ps3::presentTrace::poll() == ps3::presentTrace::Completion::None && sysGetSystemTime() < deadline) {
+                sysUsleep(50);
+            }
+        }
         quitToXmb();
     }
 }

@@ -128,6 +128,30 @@ movie windows with the menu closed. Use unique pictures/s and empty
 requests to judge motion, and the decoder and disc timings to locate
 stalls. The movie's source rate is 29.97 fps, or 33.37 ms per picture.
 
+The first PPU instrumented run measured a median of 20.0 new pictures/s
+and a median window-average decode time of 44.17 ms over `perf 46–104`.
+It counted 1,166 skipped source pictures and 1,165 requests with no
+decoded picture ready. The median window-average disc read was 1.42 ms.
+The SPE run stalled preparing the first movie picture. The safety
+thread exited to the XMB before the second trace could be saved. The
+12,304-flip CSV from the first PPU run was still present.
+
+The engine log covers the rendered title even though the second CSV was
+never saved. The 36 steady windows on each pass had median rates of
+58.75 fps with culling and 58.5 fps with culling off (`perf 7–42` and
+`114–149`). The comparable heavier stretch (`perf 13–19` and `120–126`)
+had medians of 49.3 and 46.5 fps. The graphics thread recorded no waits
+for culling in that stretch. Keep culling enabled while comparing movie
+decoders and repeat the rendered-title comparison before changing its
+default.
+
+The retry uses persistent, aligned DMA buffers and waits at most 150 ms
+for a movie job. A timeout reports the last completed SPE step and any
+queued exception, disables new work for that worker, and decodes the
+movie on the PPU. No matrix jobs can be outstanding behind the movie
+job. A normal XMB exit saves any active trace, and a filename collision
+gets a numeric suffix.
+
 #### Title music after Restart
 
 SELECT → Restart can bring back the rendered intro with effects audible

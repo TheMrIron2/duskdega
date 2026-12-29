@@ -41,6 +41,8 @@ typedef struct SpuJobShared {
 // Compressed movie frame in main memory and three GX I8 planes. The decoder writes one MCU row per DMA.
 #define THP_SPU_INPUT_MAX (96u * 1024u)
 #define THP_SPU_WIDTH_MAX 1024u
+#define THP_SPU_HEIGHT_MAX 512u
+enum { THP_JOB_QUEUED, THP_JOB_DESCRIPTOR, THP_JOB_INPUT, THP_JOB_FIRST_ROW, THP_JOB_DONE };
 typedef struct ThpJob {
     uint32_t input_ea, input_size;
     uint32_t y_ea, u_ea, v_ea;
@@ -50,7 +52,8 @@ typedef struct ThpJob {
 
 typedef struct ThpResult {
     int32_t status;
-    uint32_t pad[3];
+    uint32_t phase;
+    uint32_t pad[2];
 } __attribute__((aligned(16))) ThpResult;
 
 // ---- Grass ------------------------------------------------------------------------------------------------------
@@ -183,6 +186,9 @@ void ps3_spu_stop_all(void);
 // PPU side. 0 when there is none (the caller does the work itself).
 // Returns the job's sequence number for ps3_spujob_wait.
 uint32_t ps3_spujob_submit(int q, const SpuJob* job);
+// Movie work runs only when the matrix queue is empty and excludes new matrix jobs until its result is known.
+// 1 completed, 0 queue unavailable, -1 timed out and quarantined the worker for this session.
+int ps3_spujob_run_thp(const ThpJob* job);
 // Until the job with that number has finished.
 void ps3_spujob_wait(int q, uint32_t seq);
 // The same for a thread that should give its time away: asleep for as long as the last job took, then in short steps.
