@@ -779,10 +779,37 @@ index 2d175ff..99aac32 100644
  
  void J3DDrawBuffer::drawHead() const {
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DGD.cpp b/libs/JSystem/src/J3DGraphBase/J3DGD.cpp
-index 74e5c2c..9ba0a3e 100644
+index 74e5c2c759..018ca2470a 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DGD.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DGD.cpp
-@@ -615,7 +615,26 @@ void J3DGDSetFogRangeAdj(GXBool enable, u16 center, GXFogAdjTable* table) {
+@@ -366,6 +366,10 @@ void J3DGDSetTexTlut(GXTexMapID id, u32 tmem_addr, GXTlutFmt format) {
+     J3DGDWriteBPCmd(BP_TEX_TLUT((tmem_addr - 0x80000) >> 9, format, J3DGDTexTlutIds[id]));
+ }
+ 
++#if DUSK_PLATFORM_PS3
++extern "C" u32 ps3_gx_texture_address(const void* data, u32 size);
++#endif
++
+ void J3DGDLoadTlut(void* tlut_ptr, u32 tmem_addr, GXTlutSize size) {
+     ASSERTMSGLINE(735, !(tmem_addr & 0x1ff), "GDLoadTlut: invalid TMEM pointer");
+     ASSERTMSGLINE(736, size <= 0x400, "GDLoadTlut: invalid TLUT size");
+@@ -373,9 +377,14 @@ void J3DGDLoadTlut(void* tlut_ptr, u32 tmem_addr, GXTlutSize size) {
+     J3DGDWriteBPCmd(0xFEFFFF00);
+     J3DGDWriteBPCmd(0xF000000);
+ 
++#if DUSK_PLATFORM_PS3
++    // The RSX backend reads palette data from this GX address when it parses the list.
++    const u32 address = ps3_gx_texture_address(tlut_ptr, static_cast<u32>(size) * 32);
++    J3DGDWriteBPCmd(BP_LOAD_TLUT0(address >> 5, 0x64));
++#else
+     STUB_RET();
+-
+     J3DGDWriteBPCmd(BP_LOAD_TLUT0(OSCachedToPhysical(tlut_ptr) >> 5, 0x64));
++#endif
+     J3DGDWriteBPCmd(BP_LOAD_TLUT1((tmem_addr - 0x80000) >> 9, size, 0x65));
+     J3DGDWriteBPCmd(0xFEFFFF00);
+     J3DGDWriteBPCmd(0xF000000);
+@@ -615,7 +624,26 @@ void J3DGDSetFogRangeAdj(GXBool enable, u16 center, GXFogAdjTable* table) {
      J3DGDWriteBPCmd(range_c);
  }
  
@@ -809,7 +836,7 @@ index 74e5c2c..9ba0a3e 100644
      J3DFifoWriteXFCmdHdr(4 * id, 12);
      J3DGXCmd1f32ptr(&mtx[0][0]);
      J3DGXCmd1f32ptr(&mtx[0][1]);
-@@ -632,6 +651,7 @@ void J3DFifoLoadPosMtxImm(MtxP mtx, u32 id) {
+@@ -632,6 +660,7 @@ void J3DFifoLoadPosMtxImm(MtxP mtx, u32 id) {
  }
  
  void J3DFifoLoadNrmMtxImm(MtxP mtx, u32 id) {
@@ -817,7 +844,7 @@ index 74e5c2c..9ba0a3e 100644
      J3DFifoWriteXFCmdHdr(id * 3 + 0x400, 9);
      J3DGXCmd1f32ptr(&mtx[0][0]);
      J3DGXCmd1f32ptr(&mtx[0][1]);
-@@ -645,6 +665,7 @@ void J3DFifoLoadNrmMtxImm(MtxP mtx, u32 id) {
+@@ -645,6 +674,7 @@ void J3DFifoLoadNrmMtxImm(MtxP mtx, u32 id) {
  }
  
  void J3DFifoLoadNrmMtxImm3x3(Mtx3P mtx, u32 id) {
@@ -825,7 +852,7 @@ index 74e5c2c..9ba0a3e 100644
      J3DFifoWriteXFCmdHdr(id * 3 + 0x400, 9);
      J3DGXCmd1f32ptr(&mtx[0][0]);
      J3DGXCmd1f32ptr(&mtx[0][1]);
-@@ -658,6 +679,7 @@ void J3DFifoLoadNrmMtxImm3x3(Mtx3P mtx, u32 id) {
+@@ -658,6 +688,7 @@ void J3DFifoLoadNrmMtxImm3x3(Mtx3P mtx, u32 id) {
  }
  
  void J3DFifoLoadNrmMtxToTexMtx(MtxP mtx, u32 id) {
@@ -833,7 +860,7 @@ index 74e5c2c..9ba0a3e 100644
      J3DFifoWriteXFCmdHdr(4 * id, 12);
      J3DGXCmd1f32ptr(&mtx[0][0]);
      J3DGXCmd1f32ptr(&mtx[0][1]);
-@@ -674,6 +696,7 @@ void J3DFifoLoadNrmMtxToTexMtx(MtxP mtx, u32 id) {
+@@ -674,6 +705,7 @@ void J3DFifoLoadNrmMtxToTexMtx(MtxP mtx, u32 id) {
  }
  
  void J3DFifoLoadNrmMtxToTexMtx3x3(Mtx3P mtx, u32 id) {
@@ -841,6 +868,25 @@ index 74e5c2c..9ba0a3e 100644
      J3DFifoWriteXFCmdHdr(4 * id, 0xc);
      J3DGXCmd1f32ptr(&mtx[0][0]);
      J3DGXCmd1f32ptr(&mtx[0][1]);
+diff --git a/libs/JSystem/src/J3DGraphBase/J3DTevs.cpp b/libs/JSystem/src/J3DGraphBase/J3DTevs.cpp
+index 1bfb22e73e..bd39cc29be 100644
+--- a/libs/JSystem/src/J3DGraphBase/J3DTevs.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DTevs.cpp
+@@ -293,8 +293,14 @@ void loadTexNo(u32 param_0, const u16& texNo) {
+     J3DGDSetTexLookupMode(GXTexMapID(param_0), GXTexWrapMode(resTIMG->wrapS), GXTexWrapMode(resTIMG->wrapT), GXTexFilter(resTIMG->minFilter), GXTexFilter(resTIMG->magFilter), resTIMG->minLOD * 0.125f, resTIMG->maxLOD * 0.125f, resTIMG->LODBias * 0.01f, resTIMG->biasClamp, resTIMG->doEdgeLOD, GXAnisotropy(resTIMG->maxAnisotropy));
+ 
+     if (resTIMG->indexTexture == true) {
++#if DUSK_PLATFORM_PS3
++        // A TLUT block is 16 entries. Leave room for the six load writes and the bind.
++        const auto tlutSize = static_cast<GXTlutSize>((static_cast<u32>(resTIMG->numColors) + 15) / 16);
++        GDOverflowCheck(0x23);
++#else
+         GXTlutSize tlutSize = resTIMG->numColors > 16 ? GX_TLUT_256 : GX_TLUT_16;
+         GDOverflowCheck(0x14);
++#endif
+         J3DGDLoadTlut((u8*)resTIMG + resTIMG->paletteOffset, (param_0 << 13) + 0xf0000, tlutSize);
+         J3DGDSetTexTlut(GXTexMapID(param_0), (param_0 << 13) + 0xf0000, GXTlutFmt(resTIMG->colorFormat));
+     }
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
 index fb82b82..e95d5b3 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
