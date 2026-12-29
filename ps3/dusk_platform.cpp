@@ -10,7 +10,6 @@
 
 #include <dolphin/dvd.h>
 #include <dolphin/gx.h>
-#include <dolphin/thp.h>
 
 #include "dusk/achievements.h"
 #include "dusk/action_bindings.h"
@@ -230,13 +229,6 @@ void updateAutoSave() {}
 namespace aurora::texture {
 bool has_replacement(const GXTexObj*, const GXTlutObj*) { return false; }
 }
-
-// ---------------------------------------------------------------------------
-// Movies (THP) are not decoded on PS3 yet; the movie player skips when init fails.
-// ---------------------------------------------------------------------------
-BOOL THPInit() { return FALSE; }
-s32 THPVideoDecode(const void*, void*, void*, void*, void*) { return 1; }
-u32 THPAudioDecode(s16*, const u8*, s32) { return 0; }
 
 // ---------------------------------------------------------------------------
 // SDL timing used by the frame pacer.

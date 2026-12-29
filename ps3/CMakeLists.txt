@@ -166,6 +166,8 @@ add_library(dusklight_ps3_engine STATIC
     "${DUSKLIGHT_SOURCE_DIR}/src/dusk/stubs.cpp"
     "${DUSKLIGHT_SOURCE_DIR}/src/dusk/mods/svc/flow.cpp"
     "${AURORA_SOURCE_DIR}/lib/dolphin/gd/GDLight.cpp"
+    "${AURORA_SOURCE_DIR}/lib/dolphin/thp/THPAudio.cpp"
+    "${AURORA_SOURCE_DIR}/lib/dolphin/thp/THPDec.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/dusk_platform.cpp"
     "${DUSKLIGHT_SOURCE_DIR}/src/dusk/audio/DuskDsp.cpp"
     "${DUSKLIGHT_SOURCE_DIR}/src/dusk/audio/DuskAudioSystem.cpp"

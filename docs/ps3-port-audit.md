@@ -6,7 +6,8 @@ checkout. The game sources referenced here are from [Dusklight at the setup
 pin](https://github.com/TwilitRealm/dusklight/tree/77705f8/src/d).
 The console log supplied after the boot fixes confirms the mid-40s title
 result in a sustained stretch of the demo. This run provides heartbeat
-windows and flip histograms. Per-present timings and visual captures are
+windows and flip histograms. The on-console recorder has since captured
+per-present timings at 1080p. A matched 720p trace and visual captures are
 still pending.
 
 ## 1. Measure the title sequence first
@@ -70,6 +71,26 @@ later. After three title loops, press SELECT to stop and save, or let
 the recorder stop at 18,000 completed flips. Copy `presenttrace-*.csv`
 and `log.txt` from `/dev_hdd0/game/DUSK00001/` before restarting. Use a
 fresh title sequence for the next resolution and compare the same cuts.
+
+#### On-console trace at 1080/1080
+
+The saved trace covers 7,417 flips, including the transition to the
+movie stage and the black screen that followed. Seconds 2–79 stay in
+the rendered title demo with scene hold off. All 4,438 flips in that
+window use direct scanout. Twin produces 2,219 intermediate pictures and
+the display repeats an estimated 178 refreshes. The median flip interval
+is 16.685 ms, p95 is 16.839 ms, and p99 is 33.378 ms. Use only the
+rendered section for comparison with the earlier performance run.
+
+The log records two transitions to `S_MV000` where the movie player
+reports a failed THP initialization. The PS3 build was linking a stub.
+The replacement links Aurora's THP video and audio decoders. A host test
+decoded all 3,778 frames of the 608×448, 29.97 fps title movie and read
+its 32 kHz audio from the USA disc image. Before recording three loops,
+verify that the movie plays through, returns to the title screen, and
+can be skipped on a second pass.
+
+#### Remote capture
 
 For remote capture, use the lab workflow below.
 
