@@ -122,7 +122,7 @@ for byte on all 3,778 frames. The largest compressed picture was 40,836
 bytes, within the SPE worker's 96 KiB input limit.
 
 For a console comparison, keep the same output mode and let one movie
-loop run with the default PPU decoder. Then select SPE (test) under
+loop run with the default PPU decoder. Then select **1 SPE** under
 SELECT → Capture → Movie decoder for the next loop. Compare steady
 movie windows with the menu closed. Use unique pictures/s and empty
 requests to judge motion, and the decoder and disc timings to locate
@@ -151,6 +151,21 @@ queued exception, disables new work for that worker, and decodes the
 movie on the PPU. No matrix jobs can be outstanding behind the movie
 job. A normal XMB exit saves any active trace, and a filename collision
 gets a numeric suffix.
+
+The console retry completed 45 comparable playback windows on the
+single-SPE decoder with no fallback. Both runs had a median of 20 new
+pictures/s. The median window-average decode time was 43.8 ms on the PPU
+and 41.3 ms on the SPE. The matrix/movie worker used 78% of an SPE in the
+median window, and culling submitted zero jobs during either sample.
+
+Select **2 SPEs** under SELECT → Capture → Movie decoder before the next
+FMV. It borrows the matrix and general workers and keeps two independent
+source frames in flight. Results retire in disc order, and any frame a
+worker cannot decode uses the PPU. Keep culling and display settings
+fixed and compare against **1 SPE**. The `THP workers` log line reports
+each worker's completed jobs and service time, while `THP` reports new
+pictures drawn and empty requests. The menu selection applies at the
+start of a movie.
 
 #### Title music after Restart
 

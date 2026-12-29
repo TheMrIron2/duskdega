@@ -17,9 +17,9 @@ extern const unsigned char job_spu_bin[], cull_spu_bin[], twin_spu_bin[], audio_
 static SpuJobShared shared_q[SPUQ_COUNT];
 static SpuJob ring_q[SPUQ_COUNT][SPUJOB_RING];
 static int state_q[SPUQ_COUNT]; // 0 not started, 1 running, -1 failed
-static int matrix_submit_lock;
-static bool movie_busy;
-static sys_event_queue_t movie_exceptions;
+static int submit_lock[SPUQ_COUNT];
+static bool movie_busy[SPUQ_COUNT];
+static sys_event_queue_t movie_exceptions[SPUQ_COUNT];
 
 static sysSpuImage image, cull_image, twin_image, audio_image;
 
@@ -46,9 +46,11 @@ void ps3_spu_stop_all(void)
         printf("spujob: SPU group %d of %d stopped (%08x, %08x)\n", i + 1, all_count, (unsigned) r, (unsigned) d);
     }
     all_count = 0;
-    if (movie_exceptions != 0) {
-        sysEventQueueDestroy(movie_exceptions, SYS_EVENT_QUEUE_FORCE_DESTROY);
-        movie_exceptions = 0;
+    for (i = 0; i < SPUQ_COUNT; ++i) {
+        if (movie_exceptions[i] != 0) {
+            sysEventQueueDestroy(movie_exceptions[i], SYS_EVENT_QUEUE_FORCE_DESTROY);
+            movie_exceptions[i] = 0;
+        }
     }
 }
 
@@ -70,12 +72,12 @@ static bool start(int q)
     sysSpuThreadArgumentInitialize(arg);
     arg.arg0 = (u64) (uintptr_t) &shared_q[q];
     r = r != 0 ? r : sysSpuThreadInitialize(&threads[q], groups[q], 0, q == SPUQ_TWIN ? &twin_image : q == SPUQ_GP ? &cull_image : q == SPUQ_AUDIO ? &audio_image : &image, &tattr, &arg);
-    if (r == 0 && q == SPUQ_MTX) {
+    if (r == 0 && (q == SPUQ_MTX || q == SPUQ_MAIN)) {
         sys_event_queue_attr_t attr = {SYS_EVENT_QUEUE_FIFO, SYS_EVENT_QUEUE_PPU, "thp"};
-        if (sysEventQueueCreate(&movie_exceptions, &attr, SYS_EVENT_QUEUE_KEY_LOCAL, 4) == 0 &&
-            sysSpuThreadGroupConnectEvent(groups[q], movie_exceptions, SPU_THREAD_GROUP_EVENT_EXCEPTION) != 0) {
-            sysEventQueueDestroy(movie_exceptions, SYS_EVENT_QUEUE_FORCE_DESTROY);
-            movie_exceptions = 0;
+        if (sysEventQueueCreate(&movie_exceptions[q], &attr, SYS_EVENT_QUEUE_KEY_LOCAL, 4) == 0 &&
+            sysSpuThreadGroupConnectEvent(groups[q], movie_exceptions[q], SPU_THREAD_GROUP_EVENT_EXCEPTION) != 0) {
+            sysEventQueueDestroy(movie_exceptions[q], SYS_EVENT_QUEUE_FORCE_DESTROY);
+            movie_exceptions[q] = 0;
         }
     }
     r = r != 0 ? r : sysSpuThreadGroupStart(groups[q]);
@@ -116,16 +118,16 @@ static uint32_t publish(int q, uint32_t head, const SpuJob* job)
     return head + 1;
 }
 
-static void lock_matrix(void)
+static void lock_queue(int q)
 {
-    while (__atomic_exchange_n(&matrix_submit_lock, 1, __ATOMIC_ACQUIRE)) {
+    while (__atomic_exchange_n(&submit_lock[q], 1, __ATOMIC_ACQUIRE)) {
         sysUsleep(20);
     }
 }
 
-static void unlock_matrix(void)
+static void unlock_queue(int q)
 {
-    __atomic_store_n(&matrix_submit_lock, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&submit_lock[q], 0, __ATOMIC_RELEASE);
 }
 
 uint32_t ps3_spujob_submit(int q, const SpuJob* job)
@@ -133,10 +135,11 @@ uint32_t ps3_spujob_submit(int q, const SpuJob* job)
     if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
         return 0;
     }
-    if (q == SPUQ_MTX) {
-        lock_matrix();
-        if (movie_busy || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1) {
-            unlock_matrix();
+    const bool shared = q == SPUQ_MTX || q == SPUQ_MAIN;
+    if (shared) {
+        lock_queue(q);
+        if (movie_busy[q] || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1) {
+            unlock_queue(q);
             return 0;
         }
     }
@@ -146,44 +149,46 @@ uint32_t ps3_spujob_submit(int q, const SpuJob* job)
         sysUsleep(20);
     }
     const uint32_t seq = publish(q, head, job);
-    if (q == SPUQ_MTX) {
-        unlock_matrix();
+    if (shared) {
+        unlock_queue(q);
     }
     return seq;
 }
 
-int ps3_spujob_run_thp(const ThpJob* thp)
+uint32_t ps3_spujob_start_thp(int q, const ThpJob* thp)
 {
-    const int q = SPUQ_MTX;
-    lock_matrix();
+    lock_queue(q);
     const uint32_t head = shared_q[q].head;
-    if (movie_busy || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1 ||
+    if (movie_busy[q] || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1 ||
         head != __atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE)) {
-        unlock_matrix();
+        unlock_queue(q);
         return 0;
     }
-    movie_busy = true;
+    movie_busy[q] = true;
     const SpuJob job = {SPUJOB_THP, {(uint32_t)(uintptr_t)thp}};
     const uint32_t seq = publish(q, head, &job);
-    unlock_matrix();
+    unlock_queue(q);
+    return seq;
+}
 
-    const uint64_t start = sysGetSystemTime();
-    while (!ps3_spujob_done(q, seq) && sysGetSystemTime() - start < 150000) {
+int ps3_spujob_finish_thp(int q, uint32_t seq, uint64_t deadline_us)
+{
+    while (!ps3_spujob_done(q, seq) && sysGetSystemTime() < deadline_us) {
         sysUsleep(50);
     }
 
-    lock_matrix();
+    lock_queue(q);
     const int done = ps3_spujob_done(q, seq);
     if (!done) {
-        // The movie was the only outstanding job, so future matrix submissions can fall back to the PPU.
+        // The movie was the only outstanding job. Future graphics jobs can fall back to the PPU.
         __atomic_store_n(&state_q[q], -1, __ATOMIC_RELEASE);
     }
-    movie_busy = false;
-    unlock_matrix();
-    if (!done && movie_exceptions != 0) {
+    movie_busy[q] = false;
+    unlock_queue(q);
+    if (!done && movie_exceptions[q] != 0) {
         sys_event_t event;
-        if (sysEventQueueReceive(movie_exceptions, &event, 1000) == 0) {
-            printf("THP: SPE exception event %llx %llx %llx %llx\n", (unsigned long long)event.source,
+        if (sysEventQueueReceive(movie_exceptions[q], &event, 1000) == 0) {
+            printf("THP: SPE worker %d exception event %llx %llx %llx %llx\n", q, (unsigned long long)event.source,
                    (unsigned long long)event.data1, (unsigned long long)event.data2, (unsigned long long)event.data3);
         }
     }

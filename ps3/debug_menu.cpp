@@ -552,7 +552,11 @@ void rowValue(int r, char* out, size_t size) {
         std::snprintf(out, size, "%s", ps3::presentTrace::active() ? "Recording" :
                       traceGpuProfile ? "Flips + GPU" : "Flips only");
         break;
-    case RowMovieDecoder: std::snprintf(out, size, "%s", ps3::thp::spuEnabled() ? "SPE (test)" : "PPU"); break;
+    case RowMovieDecoder: {
+        constexpr const char* names[] = {"PPU", "1 SPE", "2 SPEs"};
+        std::snprintf(out, size, "%s", names[static_cast<int>(ps3::thp::mode())]);
+        break;
+    }
     case RowCulling: std::snprintf(out, size, "%s", ps3_opt_cull == 2 ? "All cached lists" : ps3_opt_cull == 1 ? "Level only" : "Off"); break;
     case RowReverb: std::snprintf(out, size, "%s", ps3::warp::reverb() ? "On" : "Off"); break;
     case RowRegion: std::snprintf(out, size, "%s", regionName(regionIdx)); break;
@@ -608,6 +612,8 @@ void drawMenu() {
     const char* help = "X ok  O/SELECT close  L3 screenshot";
     if (row == RowPresentTrace) {
         help = ps3::presentTrace::active() ? "X stop and save" : "X start  Left/Right change mode";
+    } else if (row == RowMovieDecoder) {
+        help = "Applies to the next movie";
     }
     text(X + 8, Y + PH - 20, help, Dim);
 }
@@ -715,7 +721,11 @@ void change(int dir) {
         traceGpuProfile = !traceGpuProfile;
         break;
     case RowReverb: ps3::warp::setReverb(!ps3::warp::reverb()); break;
-    case RowMovieDecoder: ps3::thp::setSpuEnabled(!ps3::thp::spuEnabled()); break;
+    case RowMovieDecoder: {
+        const auto count = static_cast<int>(ps3::thp::Mode::Count);
+        ps3::thp::setMode(static_cast<ps3::thp::Mode>((static_cast<int>(ps3::thp::mode()) + dir + count) % count));
+        break;
+    }
     case RowCulling: ps3_opt_cull = (ps3_opt_cull + dir + 3) % 3; break;
     case RowRegion: regionIdx += dir; mapIdx = roomIdx = pointIdx = 0; break;
     case RowMap: mapIdx += dir; roomIdx = pointIdx = 0; break;

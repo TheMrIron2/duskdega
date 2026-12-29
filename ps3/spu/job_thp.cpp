@@ -3,6 +3,8 @@
 
 #include <dolphin/thp.h>
 #include <cstdint>
+#include <spu_intrinsics.h>
+#include <spu_mfcio.h>
 
 namespace {
 alignas(128) std::uint8_t input[THP_SPU_INPUT_MAX];
@@ -10,8 +12,8 @@ alignas(128) std::uint8_t y[THP_SPU_WIDTH_MAX * 16];
 alignas(128) std::uint8_t u[THP_SPU_WIDTH_MAX * 4];
 alignas(128) std::uint8_t v[THP_SPU_WIDTH_MAX * 4];
 
-void report(const ThpJob& job, int status, unsigned phase) {
-    const ThpResult result{status, phase, {}};
+void report(const ThpJob& job, int status, unsigned phase, unsigned ticks = 0) {
+    const ThpResult result{status, phase, ticks, 0};
     job_put(&result, job.result_ea, sizeof(result));
 }
 
@@ -28,6 +30,7 @@ void writeRow(void* context, u32 row, u32 lines) {
 }
 
 int job_thp(uint32_t job_ea) {
+    const auto started = spu_read_decrementer();
     ThpJob job;
     job_get(&job, job_ea, sizeof(job));
     report(job, -1, THP_JOB_DESCRIPTOR);
@@ -41,6 +44,6 @@ int job_thp(uint32_t job_ea) {
         report(job, -1, THP_JOB_INPUT);
         status = THPVideoDecodeRows(input + lead, job.input_size, y, u, v, job.width, job.height, writeRow, &job);
     }
-    report(job, status, THP_JOB_DONE);
+    report(job, status, THP_JOB_DONE, started - spu_read_decrementer());
     return status == 0;
 }

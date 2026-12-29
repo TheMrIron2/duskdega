@@ -53,7 +53,8 @@ typedef struct ThpJob {
 typedef struct ThpResult {
     int32_t status;
     uint32_t phase;
-    uint32_t pad[2];
+    uint32_t ticks;
+    uint32_t pad;
 } __attribute__((aligned(16))) ThpResult;
 
 // ---- Grass ------------------------------------------------------------------------------------------------------
@@ -173,7 +174,7 @@ typedef struct CullJob {
     float m2[3][4];          // the same for the in-between frame
 } __attribute__((aligned(128))) CullJob;
 
-// Each queue has its own SPU thread. The matrix queue also accepts jobs from the movie decoder.
+// Each queue has its own SPU thread. The movie decoder can borrow the matrix and general workers.
 enum { SPUQ_MAIN = 0, SPUQ_AUDIO = 1, SPUQ_GP = 2, SPUQ_TWIN = 3, SPUQ_MTX = 4, SPUQ_COUNT };
 
 #ifdef __cplusplus
@@ -186,9 +187,10 @@ void ps3_spu_stop_all(void);
 // PPU side. 0 when there is none (the caller does the work itself).
 // Returns the job's sequence number for ps3_spujob_wait.
 uint32_t ps3_spujob_submit(int q, const SpuJob* job);
-// Movie work runs only when the matrix queue is empty and excludes new matrix jobs until its result is known.
-// 1 completed, 0 queue unavailable, -1 timed out and quarantined the worker for this session.
-int ps3_spujob_run_thp(const ThpJob* job);
+// Movie work runs only on an empty queue and excludes other submissions until its result is known.
+uint32_t ps3_spujob_start_thp(int q, const ThpJob* job);
+// Wait only until the submission's deadline. On timeout, quarantine the worker for this session.
+int ps3_spujob_finish_thp(int q, uint32_t seq, uint64_t deadline_us);
 // Until the job with that number has finished.
 void ps3_spujob_wait(int q, uint32_t seq);
 // The same for a thread that should give its time away: asleep for as long as the last job took, then in short steps.
