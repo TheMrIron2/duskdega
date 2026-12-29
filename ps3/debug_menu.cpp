@@ -11,6 +11,7 @@
 #include <ctime>
 #include <io/pad.h>
 #include <lv2/systime.h>
+#include <optional>
 #include <string>
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
@@ -455,6 +456,7 @@ enum Row {
     RowFps,
     RowReverb,
     RowScreenshot,
+    RowPresentTrace,
     RowRegion,
     RowMap,
     RowRoom,
@@ -467,8 +469,8 @@ enum Row {
 };
 
 constexpr const char* RowNames[] = {"Resume",      "Frame rate", "V-sync",   "Internal res", "Output res",   "FPS counter",
-                                    "Reverb",      "Screenshot", "Region",   "Map",          "Room",         "Spawn point",
-                                    "Layer",       "Warp now",   "Restart game", "Exit to XMB"};
+                                    "Reverb",     "Screenshot", "Present trace", "Region", "Map", "Room",
+                                    "Spawn point", "Layer",      "Warp now", "Restart game", "Exit to XMB"};
 static_assert(sizeof(RowNames) / sizeof(RowNames[0]) == RowCount, "a name for each row");
 
 // The menu's sections: a heading above the first row of each.
@@ -490,6 +492,9 @@ const char* sectionAt(int r) {
 }
 
 bool menuOpen = false;
+bool traceGpuProfile = true;
+uint64_t traceStartAt = 0;
+std::optional<int> tracePreviousGpuProfile;
 int row = 0;
 
 // ---- Automatic GPU test ------------------------------------------------------------------------------------------
@@ -540,6 +545,10 @@ void rowValue(int r, char* out, size_t size) {
     case RowInternal: std::snprintf(out, size, "%s", RenderNames[renderIndex()]); break;
     case RowOutput: std::snprintf(out, size, "%up%s", outputHeight(), outputWanted ? " ..." : ""); break;
     case RowFps: std::snprintf(out, size, "%s", showFps ? "On" : "Off"); break;
+    case RowPresentTrace:
+        std::snprintf(out, size, "%s", ps3::presentTrace::active() ? "Recording" :
+                      traceGpuProfile ? "Flips + GPU" : "Flips only");
+        break;
     case RowReverb: std::snprintf(out, size, "%s", ps3::warp::reverb() ? "On" : "Off"); break;
     case RowRegion: std::snprintf(out, size, "%s", regionName(regionIdx)); break;
     case RowMap: std::snprintf(out, size, "%s", mapName(regionIdx, mapIdx)); break;
@@ -591,7 +600,11 @@ void drawMenu() {
             text(X + 128, y + 1, shown, Text);
         }
     }
-    text(X + 8, Y + PH - 20, "X ok  O/SELECT close  L3 screenshot", Dim);
+    const char* help = "X ok  O/SELECT close  L3 screenshot";
+    if (row == RowPresentTrace) {
+        help = ps3::presentTrace::active() ? "X stop and save" : "X start  Left/Right change mode";
+    }
+    text(X + 8, Y + PH - 20, help, Dim);
 }
 
 void redraw() {
@@ -690,6 +703,12 @@ void change(int dir) {
         break;
     }
     case RowFps: showFps = !showFps; break;
+    case RowPresentTrace:
+        if (ps3::presentTrace::active()) {
+            return;
+        }
+        traceGpuProfile = !traceGpuProfile;
+        break;
     case RowReverb: ps3::warp::setReverb(!ps3::warp::reverb()); break;
     case RowRegion: regionIdx += dir; mapIdx = roomIdx = pointIdx = 0; break;
     case RowMap: mapIdx += dir; roomIdx = pointIdx = 0; break;
@@ -825,6 +844,15 @@ void activate() {
         closeMenu("Screenshot");
         menuLog("screenshot (menu)");
         takeScreenshot();
+        break;
+    case RowPresentTrace:
+        if (ps3::presentTrace::active()) {
+            ps3::presentTrace::command(0);
+        } else {
+            closeMenu("Present trace");
+            // Give queued pictures with the overlay time to reach the display.
+            traceStartAt = nowUs() + 500000;
+        }
         break;
     case RowWarp:
         if (warp()) {
@@ -969,6 +997,10 @@ void onPad(u16 d1, u16 d2, PADStatus& status) {
         if (menuOpen) {
             closeMenu("SELECT");
         } else {
+            traceStartAt = 0;
+            if (tracePreviousGpuProfile) {
+                ps3::presentTrace::command(0);
+            }
             menuOpen = true;
             exitArmed = false;
             restartArmed = false;
@@ -1052,7 +1084,6 @@ int warpQuiet = 0, warpWaited = 0;
 void notify(const char* text) { postMessage(text, Warn); }
 
 void labFrame() {
-    ps3::presentTrace::poll();
     if (warpTag[0] == 0) {
         return;
     }
@@ -1329,6 +1360,30 @@ bool command(const char* line) {
 
 void frame() {
     const uint64_t now = nowUs();
+    const auto completion = ps3::presentTrace::poll();
+    if (completion != ps3::presentTrace::Completion::None) {
+        dirty = true;
+        if (tracePreviousGpuProfile) {
+            ps3_opt_gpuprof = *tracePreviousGpuProfile;
+            tracePreviousGpuProfile.reset();
+            const bool saved = completion == ps3::presentTrace::Completion::Saved;
+            postMessage(saved ? "Present trace saved" : "Present trace save failed", saved ? Good : Warn);
+        }
+    }
+    if (traceStartAt != 0 && now >= traceStartAt) {
+        traceStartAt = 0;
+        if (!ps3::presentTrace::active()) {
+            ps3::presentTrace::command(18000);
+            if (ps3::presentTrace::active()) {
+                tracePreviousGpuProfile = ps3_opt_gpuprof;
+                ps3_opt_gpuprof = traceGpuProfile ? 1 : 0;
+                std::printf("Present trace settings (%s): %s\n", traceGpuProfile ? "flips + GPU" : "flips only",
+                            ps3_menu_settings());
+            } else {
+                postMessage("Present trace could not start", Warn);
+            }
+        }
+    }
     if (ps3_flicker_done) {
         // The flicker recorder's pictures (rsxdev_cell.c): screenshots/flick_<n>.bin.
         static int files;

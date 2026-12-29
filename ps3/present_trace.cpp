@@ -82,12 +82,12 @@ unsigned long long elapsedUs(uint64_t ticks) {
     return (ticks - started) * 10 / 798; // PPU timebase at 79.8 MHz.
 }
 
-void save() {
+bool save() {
     const std::string path = ps3::app::gameDirectory() + "/presenttrace-" + std::to_string(started) + ".csv";
     auto* out = std::fopen(path.c_str(), "wb");
     if (out == nullptr) {
         std::printf("lab: could not open %s\n", path.c_str());
-        return;
+        return false;
     }
     std::fputs("flip,shown_us,queued_us,gx_frame,kind,direct,vsync,scene_hold,twin_enabled,twin_ready,twin_wanted,twin_reason\n",
                out);
@@ -115,9 +115,10 @@ void save() {
     const bool writeFailed = std::ferror(out) != 0;
     if (std::fclose(out) != 0 || writeFailed) {
         std::printf("lab: present trace write failed (%s)\n", path.c_str());
-    } else {
-        std::printf("lab: present trace saved %s (%u flips, %u submissions)\n", path.c_str(), shown.size, queued.size);
+        return false;
     }
+    std::printf("lab: present trace saved %s (%u flips, %u submissions)\n", path.c_str(), shown.size, queued.size);
+    return true;
 }
 
 } // namespace
@@ -167,19 +168,23 @@ void command(int count) {
     }
 }
 
-void poll() {
+bool active() { return capturing; }
+
+Completion poll() {
     if (!capturing) {
-        return;
+        return Completion::None;
     }
     if (stopRequested) {
         shown.stop();
     }
     if (shown.stopped() && queued.stop()) {
         capturing = false;
-        save();
+        const bool saved = save();
         queued.rows.reset();
         shown.rows.reset();
+        return saved ? Completion::Saved : Completion::Failed;
     }
+    return Completion::None;
 }
 
 } // namespace ps3::presentTrace

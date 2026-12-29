@@ -62,6 +62,17 @@ are needed to distinguish them. File select settled at 59.9 fps in
 
 #### Controlled follow-up
 
+On the console, open SELECT and set Frame rate to 60 fps, V-sync to On,
+and Internal res and Output res to the same height. Under Capture, choose
+Present trace. Use Left/Right for Flips + GPU or Flips only, then press
+Cross to start. The overlay closes and recording begins half a second
+later. After three title loops, press SELECT to stop and save, or let
+the recorder stop at 18,000 completed flips. Copy `presenttrace-*.csv`
+and `log.txt` from `/dev_hdd0/game/DUSK00001/` before restarting. Use a
+fresh title sequence for the next resolution and compare the same cuts.
+
+For remote capture, use the lab workflow below.
+
 1. Use the same game revision and save state. To enable the lab, place
    a text file containing `job=title` at `/dev_hdd0/tmp/ps3lab/job.cfg`
    before launch. Keep the SELECT overlay closed and start a fresh title
