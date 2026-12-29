@@ -167,6 +167,17 @@ each worker's completed jobs and service time, while `THP` reports new
 pictures drawn and empty requests. The menu selection applies at the
 start of a movie.
 
+The two-SPE console run reached a median of 29.9 new pictures/s over
+`perf 46–105`, with about 30 decoded jobs per two-second window on each
+worker. The workers kept decoding at the source rate during `perf 73–82`,
+but the player drew no new pictures in those ten windows. The previous
+playback logic lowered its decode count on an empty request, causing the
+producer to discard subsequent frames even as both SPEs kept up. The
+revised path selects from the decoded queue against the audio frame
+number. It discards a late picture only when a newer decoded picture is
+already available and due. Recheck the entire movie before moving on to
+the HUD audit.
+
 #### Title music after Restart
 
 SELECT → Restart can bring back the rendered intro with effects audible
@@ -175,6 +186,8 @@ The PS3 DVD layer keys open files by `DVDFileInfo` address and rejects a
 second open when the stream pool reuses that address. The restart test
 build closes the file before JAudio can recycle the stream object. Test
 from an audible intro, use Restart, and check that the music starts again.
+The two-SPE run reopened DVD entry 127 at the original file-info address
+after a natural title loop. The menu Restart case still needs confirmation.
 
 #### Remote capture
 
