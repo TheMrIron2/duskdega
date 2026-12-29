@@ -1243,6 +1243,56 @@ index dc0289c..7c00cbb 100644
  }
  
  void JASDriver::readDspBuffer(s16* param_0, u32 param_1) {
+diff --git a/libs/JSystem/src/JAudio2/JASAramStream.cpp b/libs/JSystem/src/JAudio2/JASAramStream.cpp
+index 74026d94ff..6e72e428b3 100644
+--- a/libs/JSystem/src/JAudio2/JASAramStream.cpp
++++ b/libs/JSystem/src/JAudio2/JASAramStream.cpp
+@@ -135,10 +135,16 @@ void JASAramStream::init(u32 aramAddress, u32 aramSize, StreamCallback i_callbac
+ 
+ bool JASAramStream::prepare(s32 param_0, int param_1) {
+     if (!DVDFastOpen(param_0, &mDvdFileInfo)) {
++#if DUSK_PLATFORM_PS3
++        OSReport("Audio stream: could not open DVD entry %d (%p)\n", param_0, &mDvdFileInfo);
++#endif
+         JUT_WARN(240, "%s", "DVDFastOpen Failed");
+         return false;
+     }
+     if (!JASDriver::registerSubFrameCallback(channelProcCallback, this)) {
++#if DUSK_PLATFORM_PS3
++        DVDClose(&mDvdFileInfo);
++#endif
+         JUT_WARN(245, "%s", "registerSubFrameCallback Failed");
+         return false;
+     }
+@@ -149,8 +155,14 @@ bool JASAramStream::prepare(s32 param_0, int param_1) {
+     if (!sLoadThread->sendCmdMsg(headerLoadTask, &data, sizeof(data))) {
+         JUT_WARN(254, "%s", "sendCmdMsg headerLoadTask Failed");
+         JASDriver::rejectCallback(channelProcCallback, this);
++#if DUSK_PLATFORM_PS3
++        DVDClose(&mDvdFileInfo);
++#endif
+         return false;
+     }
++#if DUSK_PLATFORM_PS3
++    OSReport("Audio stream: opened DVD entry %d (%p)\n", param_0, &mDvdFileInfo);
++#endif
+     return true;
+ }
+ 
+@@ -233,6 +245,13 @@ void JASAramStream::finishTask(void* i_this) {
+     if (!JASDriver::rejectCallback(channelProcCallback, _this)) {
+         JUT_WARN(392, "%s", "rejectSubFrameCallback Failed");
+     }
++#if DUSK_PLATFORM_PS3
++    // The DVD task thread has drained this stream's reads. Release its file-info
++    // address before the callback allows JAudio to reuse the stream object.
++    if (!DVDClose(&_this->mDvdFileInfo)) {
++        OSReport("Audio stream: could not close DVD handle (%p)\n", &_this->mDvdFileInfo);
++    }
++#endif
+     if (_this->mCallback != NULL) {
+         _this->mCallback(CB_START, _this, _this->mCallbackData);
+         _this->mCallback = NULL;
 diff --git a/libs/JSystem/src/JAudio2/JASDSPInterface.cpp b/libs/JSystem/src/JAudio2/JASDSPInterface.cpp
 index 14f8151..56ad261 100644
 --- a/libs/JSystem/src/JAudio2/JASDSPInterface.cpp

@@ -128,6 +128,15 @@ movie windows with the menu closed. Use unique pictures/s and empty
 requests to judge motion, and the decoder and disc timings to locate
 stalls. The movie's source rate is 29.97 fps, or 33.37 ms per picture.
 
+#### Title music after Restart
+
+SELECT → Restart can bring back the rendered intro with effects audible
+and music silent. JAudio ended the stream without closing its DVD file.
+The PS3 DVD layer keys open files by `DVDFileInfo` address and rejects a
+second open when the stream pool reuses that address. The restart test
+build closes the file before JAudio can recycle the stream object. Test
+from an audible intro, use Restart, and check that the music starts again.
+
 #### Remote capture
 
 For remote capture, use the lab workflow below.
