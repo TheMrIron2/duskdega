@@ -143,6 +143,7 @@ int main(void)
             Frame *n = &f[t & 1], *o = &f[(t + 1) & 1]; TwinResult* rr = (TwinResult*) (arena + 4096);
             make(n, t, pass % 10 == 9 ? 1.0f : 0.03f, pass * 3, pass % 3 ? 15 : 0);
             memset(jb, 0, sizeof(*jb));
+            jb->flags = 1; // Match camera-space draws as the game does by default.
             jb->stream_ea = n->stream_ea; jb->words = n->words; jb->stream_io = 0x300000; jb->out_ea = t ? out_ea : 0; jb->out_bytes = 2 << 20;
             jb->from0 = 0x1000; jb->to0 = 0x9000; jb->from1 = 0x2000; jb->to1 = 0x1000;
             jb->now = (TwinHist) { n->recs_ea, n->pos_ea, n->log_ea, n->ckpt_ea, (uint32_t) n->n, { 0 }, { { 0 } } }; memcpy(jb->now.view, n->view, 48);

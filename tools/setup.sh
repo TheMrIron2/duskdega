@@ -29,10 +29,11 @@ pin() {
 
 patch_into() {
     local dir="$1" patch="$2"
-    if git -C "$dir" apply --reverse --check "$patch" 2>/dev/null; then
+    shift 2
+    if git -C "$dir" apply "$@" --reverse --check "$patch" 2>/dev/null; then
         echo "   $(basename "$patch") already applied"
     else
-        git -C "$dir" apply --whitespace=nowarn "$patch"
+        git -C "$dir" apply "$@" --whitespace=nowarn "$patch"
         echo "   applied $(basename "$patch")"
     fi
 }
@@ -42,7 +43,8 @@ pin "$ROOT/dusklight" https://github.com/TwilitRealm/dusklight.git 77705f8
 git -C "$ROOT/dusklight" submodule update --quiet --init extern/aurora extern/borealis
 git -C "$ROOT/dusklight/extern/aurora" checkout --quiet 3227d76
 git -C "$ROOT/dusklight/extern/borealis" checkout --quiet 4ac5e70
-patch_into "$ROOT/dusklight" "$PATCHES/dusklight.patch"
+# The patch records the submodules as dirty. Their source patches are applied separately below.
+patch_into "$ROOT/dusklight" "$PATCHES/dusklight.patch" --exclude=extern/aurora --exclude=extern/borealis
 patch_into "$ROOT/dusklight/extern/aurora" "$PATCHES/aurora.patch"
 
 # --- GX -> RSX foundation -------------------------------------------------------

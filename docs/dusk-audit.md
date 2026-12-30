@@ -1,6 +1,17 @@
 # Duskdega PS3 performance audit
 
-30 December 2026 · Working tree based on `f215ea4` · Full-game RSX path
+30 December 2026 · Full-game RSX path · Baseline `f215ea4`
+
+## Follow-up
+
+- **Allocation recovery.** Scanout setup restores direct-display IDs and unbinds the extra tiles before freeing them. The original EFB remains available for copy-based presentation. If the driver rejects cleanup, the affected allocation stays reserved. Twin now allocates history before mapping streams and releases it on mapping failure. PowerPC QEMU passed fault injection for every extra scanout allocation and bind, each registration, scratch setup and Twin setup. The injection used a mock RSX device.
+- **Memory telemetry.** The GP now logs live and peak allocation requests for textures and EFB copies, texture retries, failures and waits, and the culling arena high-water mark. The main thread logs free space within the runtime heap alongside user memory. These figures exclude allocator overhead. The RSX allocator API exposes allocation and free operations only, so the largest free block remains unknown.
+- **SPE telemetry and particle prefetch.** `opt spudma 1` logs per-queue DMA commands, transferred bytes and time spent waiting for tags during jobs. The vertex worker has separate counters. Both Twin reports now use the same sample of queue activity. `opt ptclprefetch 1` issues the next particle node read on tag 3 while processing the current node. It uses one extra 176-byte local buffer and keeps the existing GX layout. The big-endian PowerPC test compared the output and axis writes for all eight particle shapes, both list directions, short jobs and output exhaustion. Prefetch stays off by default pending console timing.
+- **PPU register check.** I compiled Aurora's matrix translation unit with PS3DK GCC 16.1.0 at `-O2 -mcpu=cell -mhard-float -fmodulo-sched`. Both VMX guards were active. The concat kernel uses `v0–v19` without stack accesses. The envelope saves `v23–v31` and `r31` across the call and its inner loops have no stack spills. With modulo scheduling disabled, the envelope's text section shrank from 2,228 to 532 bytes and vector saves dropped from nine to four. Concat stayed at 316 bytes. The scheduling comparison is from object code and needs hardware timing before changing the build flags.
+- **Native compile coverage.** PS3DK compiled the affected SPE workers, the PPU renderer, device layer, queue and profiler objects. The local Docker image carries the cross-compilers. A full package link still needs the SDK runtime archives and stub libraries. No console timing was collected in this pass.
+- **Host test fixtures.** The Twin test now enables camera-space matching like the game. The existing Twin assertions and all 20,000 fragment-program cases pass on PowerPC QEMU. Fresh dependency setup also succeeds after excluding the two dirty-submodule markers from the game patch.
+
+The remainder records the initial audit. File and patch line numbers refer to that snapshot.
 
 **The clearest SIMD opportunity is particle input.** The worker follows a linked list with a blocking DMA per node. Grass already arrives in batches but still transforms one blade at a time. Vertex lighting shows how to keep the game’s existing layout and transpose small groups locally. Matrix processing already uses explicit SIMD and showed little exposed wait in the sample below.
 
