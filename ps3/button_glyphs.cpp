@@ -1,7 +1,14 @@
 #include "button_glyphs.hpp"
 
+#include "global.h"
+
+#include "JSystem/J2DGraph/J2DPicture.h"
+#include "JSystem/JUtility/JUTTexture.h"
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <vector>
 
 extern "C" unsigned char ps3_button_glyph_data[];
 
@@ -24,8 +31,7 @@ struct Replacement {
     Glyph glyph;
 };
 
-// The remaining stock texture layers carry button borders, item art and effects.
-// Keep directional variants that share an animated or rotated texture.
+// cross_key_00.bti is a quarter of the D-pad, drawn four times under its direction arrows. It stays stock.
 constexpr Replacement Replacements[] = {
     {"tt_zelda_button_a_text.bti", Glyph::Cross},
     {"tt_zelda_button_b_text.bti", Glyph::Circle},
@@ -38,7 +44,6 @@ constexpr Replacement Replacements[] = {
     {"tt_start_00.bti", Glyph::Start},
     {"tt_ia4_3d_btn.bti", Glyph::LeftStick},
     {"c_stick_anim_otah.10.bti", Glyph::RightStick},
-    {"cross_key_00.bti", Glyph::Dpad},
     {"font_00.bti", Glyph::Cross},
     {"font_01.bti", Glyph::Circle},
     {"font_02.bti", Glyph::Square},
@@ -49,16 +54,174 @@ constexpr Replacement Replacements[] = {
     {"font_08.bti", Glyph::Dpad},
     {"font_09.bti", Glyph::RightStick},
 };
+
+// The coloured shapes and shadows behind the letters.
+constexpr const char* Bases[] = {
+    "tt_zelda_button_ab_maru.bti", "tt_zelda_button_x_base.bti", "tt_zelda_button_y_base.bti",
+    "tt_zelda_button_l_base.bti",  "tt_zelda_button_r_base.bti", "im_zelda_button_z_base.bti",
+    "tt_zelda_button_x.bti",       "tt_zelda_button_y.bti",
+};
+
+// A clear 4x4 RGBA8 texture: a BTI header and one tile.
+alignas(32) unsigned char clearTexture[32 + 64] = {
+    6, 2, 0, 4, 0, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 32};
+
+ResTIMG* clear() {
+    return reinterpret_cast<ResTIMG*>(clearTexture);
+}
+
+ResTIMG* glyphTexture(Glyph glyph) {
+    return reinterpret_cast<ResTIMG*>(ps3_button_glyph_data + static_cast<std::size_t>(glyph) * GlyphBytes);
+}
+
+constexpr float LargestSize = 34.0f; // the stock A button
+constexpr float ShineMargin = 5.0f;  // how far a highlight may reach over its button
+
+struct Rect {
+    float x0, y0, x1, y1;
+
+    bool contains(const Rect& other, float margin) const {
+        return other.x0 >= x0 - margin && other.y0 >= y0 - margin && other.x1 <= x1 + margin && other.y1 <= y1 + margin;
+    }
+    bool contains(float x, float y) const { return x >= x0 && x <= x1 && y >= y0 && y <= y1; }
+    float width() const { return x1 - x0; }
+    float height() const { return y1 - y0; }
+};
+
+struct Picture {
+    J2DPicture* pane;
+    Rect rect; // in the parent's space
+    bool done = false;
+
+    const ResTIMG* texture() const { return pane->getTexture(0)->getTexInfo(); }
+};
+
+J2DPicture* asPicture(J2DPane* pane) {
+    if (pane->getTypeID() != 18) {
+        return nullptr;
+    }
+    auto* picture = static_cast<J2DPicture*>(pane);
+    const auto* texture = picture->getTextureCount() ? picture->getTexture(0) : nullptr;
+    return texture && texture->getTexInfo() ? picture : nullptr;
+}
+
+void hide(Picture& picture) {
+    picture.pane->changeTexture(clear(), 0);
+    for (auto* child = picture.pane->getFirstChildPane(); child; child = child->getNextChildPane()) {
+        if (auto* shine = asPicture(child)) {
+            shine->changeTexture(clear(), 0);
+        }
+    }
+    picture.done = true;
+}
+
+void show(Picture& picture, float size) {
+    auto* pane = picture.pane;
+    pane->mTranslateX = (picture.rect.x0 + picture.rect.x1) * 0.5f;
+    pane->mTranslateY = (picture.rect.y0 + picture.rect.y1) * 0.5f;
+    pane->mBounds.set(-size * 0.5f, -size * 0.5f, size * 0.5f, size * 0.5f);
+    pane->mBasePosition = J2DBasePosition_4;
+    pane->mRotateOffsetX = pane->mRotateOffsetY = 0.0f;
+    pane->rotate(0.0f);
+    const JUtility::TColor white(255, 255, 255, 255);
+    pane->setBlackWhite(JUtility::TColor(0, 0, 0, 0), white);
+    pane->setCornerColor(white);
+    picture.done = true;
+}
+
+void arrangeSiblings(J2DPane* parent) {
+    std::vector<Picture> pictures;
+    for (auto* child = parent->getFirstChildPane(); child; child = child->getNextChildPane()) {
+        if (auto* pane = asPicture(child)) {
+            const auto& box = pane->mBounds;
+            const float x = pane->getTranslateX(), y = pane->getTranslateY();
+            pictures.push_back({pane, {x + box.i.x, y + box.i.y, x + box.f.x, y + box.f.y}});
+        }
+    }
+    // Letters on a base first: the highlight on a base can share the stick's texture. Then the glyphs on their own,
+    // where the first and largest of the stock layers is kept.
+    for (const bool withBase : {true, false}) {
+        for (auto& glyph : pictures) {
+            if (glyph.done || !ps3::buttonGlyphs::isGlyph(glyph.texture())) {
+                continue;
+            }
+            const float x = (glyph.rect.x0 + glyph.rect.x1) * 0.5f, y = (glyph.rect.y0 + glyph.rect.y1) * 0.5f;
+            const Picture* base = nullptr;
+            for (const auto& other : pictures) {
+                if (other.texture() == clear() && other.rect.contains(x, y) &&
+                    (!base || other.rect.width() < base->rect.width())) {
+                    base = &other;
+                }
+            }
+            if (withBase != (base != nullptr)) {
+                continue;
+            }
+            const Rect area = base ? base->rect : glyph.rect;
+            for (auto& other : pictures) {
+                if (&other != &glyph && !other.done && area.contains(other.rect, ShineMargin) &&
+                    (base || ps3::buttonGlyphs::isGlyph(other.texture()))) {
+                    hide(other);
+                }
+            }
+            show(glyph, std::min(std::sqrt(area.width() * area.height()), LargestSize));
+        }
+    }
+}
+
+bool containsGlyphs(J2DPane* parent) {
+    for (auto* child = parent->getFirstChildPane(); child; child = child->getNextChildPane()) {
+        const auto* picture = asPicture(child);
+        if (picture && ps3::buttonGlyphs::isGlyph(picture->getTexture(0)->getTexInfo())) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void arrangeTree(J2DPane* parent) {
+    if (containsGlyphs(parent)) {
+        arrangeSiblings(parent);
+    }
+    for (auto* child = parent->getFirstChildPane(); child; child = child->getNextChildPane()) {
+        arrangeTree(child);
+    }
+}
 }
 
 ResTIMG* ps3::buttonGlyphs::replace(const char* textureName, ResTIMG* original) {
     if (original) {
         for (const auto& entry : Replacements) {
             if (std::strcmp(textureName, entry.name) == 0) {
-                return reinterpret_cast<ResTIMG*>(
-                    ps3_button_glyph_data + static_cast<std::size_t>(entry.glyph) * GlyphBytes);
+                return glyphTexture(entry.glyph);
+            }
+        }
+        for (const char* base : Bases) {
+            if (std::strcmp(textureName, base) == 0) {
+                return clear();
             }
         }
     }
     return original;
+}
+
+bool ps3::buttonGlyphs::isGlyph(const ResTIMG* texture) {
+    const auto* data = reinterpret_cast<const unsigned char*>(texture);
+    return data >= ps3_button_glyph_data && data < ps3_button_glyph_data + 11 * GlyphBytes;
+}
+
+void ps3::buttonGlyphs::arrange(J2DPane* screen) {
+    // The letters' L is two lines on the mirrored R base, not a texture of its own.
+    if (auto* left = screen->search(MULTI_CHAR('g_lbtn'))) {
+        if (auto* picture = asPicture(left)) {
+            picture->changeTexture(glyphTexture(Glyph::L2), 0);
+            for (const u64 line : {MULTI_CHAR('g_lbtn1'), MULTI_CHAR('g_lbtn2')}) {
+                if (auto* pane = screen->search(line)) {
+                    if (auto* stroke = asPicture(pane)) {
+                        stroke->changeTexture(clear(), 0);
+                    }
+                }
+            }
+        }
+    }
+    arrangeTree(screen);
 }

@@ -347,12 +347,30 @@ are game-specific. Duskdega's mapping in `ps3/pad.cpp` gives the following.
 | Start | Start |
 
 The PS3 build embeds mipmapped Kenney artwork as BTI textures. The
-J2D resource resolver substitutes named button art in HUD and menu
-layouts and the dialogue renderer uses the same lookup for inline icons.
-Unmatched textures, including directional animations and effects,
-keep the stock art. The SELECT help names the physical DualShock buttons.
-The remaining console checks cover tutorial text, fishing, held buttons,
-and multi-button prompts.
+J2D resource resolver substitutes the letters in HUD and menu layouts, and
+the dialogue renderer uses the same lookup for inline icons. The stock
+layouts draw a button as a tinted base, a highlight and a narrow tinted
+letter, so swapping the letter alone leaves a squashed glyph in a GameCube
+ball. The resolver therefore clears the bases, and
+`ps3::buttonGlyphs::arrange` runs once after a layout loads. It gives each
+glyph the size of its base, removes tint and rotation, and clears the
+highlights. The panes keep their names and parents, so the game's fades
+and movement still apply.
+
+`cross_key_00.bti` stays stock. It is one quarter of the D-pad, drawn four
+times mirrored; a complete D-pad there appears as four. The arrows and the
+Items and Map labels are separate panes. The buttons keep the GameCube
+arrangement round the ornament.
+
+The title logo model includes the copyright line, so it scales about the
+centre of the screen with the logo. A bottom anchor moved that line onto
+PRESS START.
+
+`tools/rpcs3.py` boots the package in RPCS3, connects to PS3 Lab, sends pad
+input and commands, and saves screenshots. It checked the title, memory
+card prompts, gameplay HUD, dialogue, collection, item ring and map at
+1080p. Letters, tutorial text, fishing, the Skip prompt and a console run
+remain.
 
 ## 4. Antialiasing and the cost of losing scanout
 

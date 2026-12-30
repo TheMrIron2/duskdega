@@ -477,16 +477,19 @@ index ba69048..18614d3 100644
          GXSetVtxDesc(GX_VA_POS, GX_DIRECT);
          GXSetVtxDesc(GX_VA_CLR0, GX_DIRECT);
 diff --git a/libs/JSystem/src/J2DGraph/J2DScreen.cpp b/libs/JSystem/src/J2DGraph/J2DScreen.cpp
-index 603ab51..4282f5d 100644
+index 603ab512f7..c3d951aba7 100644
 --- a/libs/JSystem/src/J2DGraph/J2DScreen.cpp
 +++ b/libs/JSystem/src/J2DGraph/J2DScreen.cpp
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,8 @@
  #include "JSystem/JSystem.h" // IWYU pragma: keep
++#if DUSK_PLATFORM_PS3
++#include "../../../../../ps3/button_glyphs.hpp"
++#endif
 +#include <tracy/Tracy.hpp>
  
  #include "JSystem/J2DGraph/J2DScreen.h"
  #include "JSystem/J2DGraph/J2DMaterialFactory.h"
-@@ -45,6 +46,7 @@ void J2DScreen::clean() {
+@@ -45,6 +49,7 @@ void J2DScreen::clean() {
  }
  
  bool J2DScreen::setPriority(char const* resName, u32 param_1, JKRArchive* p_archive) {
@@ -494,7 +497,7 @@ index 603ab51..4282f5d 100644
      if (p_archive == NULL) {
          return false;
      }
-@@ -59,6 +61,7 @@ bool J2DScreen::setPriority(char const* resName, u32 param_1, JKRArchive* p_arch
+@@ -59,6 +64,7 @@ bool J2DScreen::setPriority(char const* resName, u32 param_1, JKRArchive* p_arch
  }
  
  bool J2DScreen::setPriority(JSURandomInputStream* p_stream, u32 param_1, JKRArchive* p_archive) {
@@ -502,7 +505,7 @@ index 603ab51..4282f5d 100644
      if (p_archive == NULL) {
          return false;
      } else {
-@@ -67,6 +70,7 @@ bool J2DScreen::setPriority(JSURandomInputStream* p_stream, u32 param_1, JKRArch
+@@ -67,6 +73,7 @@ bool J2DScreen::setPriority(JSURandomInputStream* p_stream, u32 param_1, JKRArch
  }
  
  bool J2DScreen::private_set(JSURandomInputStream* p_stream, u32 param_1, JKRArchive* p_archive) {
@@ -510,7 +513,17 @@ index 603ab51..4282f5d 100644
      if (!checkSignature(p_stream)) {
          return false;
      }
-@@ -118,6 +122,7 @@ bool J2DScreen::getScreenInformation(JSURandomInputStream* p_stream) {
+@@ -76,6 +83,9 @@ bool J2DScreen::private_set(JSURandomInputStream* p_stream, u32 param_1, JKRArch
+     }
+ 
+     bool make_end = makeHierarchyPanes(this, p_stream, param_1, p_archive) != 2;
++#if DUSK_PLATFORM_PS3
++    ps3::buttonGlyphs::arrange(this);
++#endif
+ 
+     if (!(param_1 & 0x1F0000)) {
+         clean();
+@@ -118,6 +128,7 @@ bool J2DScreen::getScreenInformation(JSURandomInputStream* p_stream) {
  
  s32 J2DScreen::makeHierarchyPanes(J2DPane* p_basePane, JSURandomInputStream* p_stream, u32 param_2,
                                    JKRArchive* p_archive) {
@@ -518,7 +531,7 @@ index 603ab51..4282f5d 100644
      J2DPane* next_pane = p_basePane;
  
      while (true) {
-@@ -172,6 +177,7 @@ s32 J2DScreen::makeHierarchyPanes(J2DPane* p_basePane, JSURandomInputStream* p_s
+@@ -172,6 +183,7 @@ s32 J2DScreen::makeHierarchyPanes(J2DPane* p_basePane, JSURandomInputStream* p_s
  
  J2DPane* J2DScreen::createPane(J2DScrnBlockHeader const& header, JSURandomInputStream* p_stream,
                                 J2DPane* p_basePane, u32 param_3, JKRArchive* p_archive) {
@@ -526,7 +539,7 @@ index 603ab51..4282f5d 100644
      J2DPane* newPane = NULL;
  
      switch (header.mTag) {
-@@ -310,6 +316,7 @@ void J2DScreen::drawSelf(f32 param_0, f32 param_1, Mtx* param_2) {
+@@ -310,6 +322,7 @@ void J2DScreen::drawSelf(f32 param_0, f32 param_1, Mtx* param_2) {
  }
  
  J2DResReference* J2DScreen::getResReference(JSURandomInputStream* p_stream, u32 param_1) {
@@ -534,7 +547,7 @@ index 603ab51..4282f5d 100644
      s32 position = p_stream->getPosition();
      p_stream->skip(4);
  
-@@ -336,6 +343,7 @@ J2DResReference* J2DScreen::getResReference(JSURandomInputStream* p_stream, u32
+@@ -336,6 +349,7 @@ J2DResReference* J2DScreen::getResReference(JSURandomInputStream* p_stream, u32
  }
  
  bool J2DScreen::createMaterial(JSURandomInputStream* p_stream, u32 param_1, JKRArchive* p_archive) {
@@ -542,7 +555,7 @@ index 603ab51..4282f5d 100644
      s32 position = p_stream->getPosition();
  
      J2DScrnBlockHeader header;
-@@ -494,6 +502,7 @@ void J2DScreen::setAnimation(J2DAnmVisibilityFull* p_anmVisibility) {
+@@ -494,6 +508,7 @@ void J2DScreen::setAnimation(J2DAnmVisibilityFull* p_anmVisibility) {
  
  J2DPane* J2DScreen::createPane(J2DScrnBlockHeader const& header, JSURandomInputStream* p_stream,
                                 J2DPane* p_basePane, u32 param_3) {
@@ -9787,7 +9800,7 @@ index cc0258face..9a53ca4c49 100644
      return res;
  }
 diff --git a/src/d/actor/d_a_title.cpp b/src/d/actor/d_a_title.cpp
-index 982bda141a..a43b2f977a 100644
+index 982bda141a..b2776c7df0 100644
 --- a/src/d/actor/d_a_title.cpp
 +++ b/src/d/actor/d_a_title.cpp
 @@ -1,4 +1,7 @@
@@ -9808,12 +9821,13 @@ index 982bda141a..a43b2f977a 100644
      dComIfGd_setListItem3D();
      mDoExt_modelUpdateDL(mpModel);
      dComIfGd_setList();
-@@ -487,6 +493,9 @@ static int daTitle_Create(fopAc_ac_c* i_this) {
+@@ -487,6 +493,10 @@ static int daTitle_Create(fopAc_ac_c* i_this) {
  
  void dDlst_daTitle_c::draw() {
      J2DGrafContext* ctx = dComIfGp_getCurrentGrafPort();
 +#if DUSK_PLATFORM_PS3
-+    const ps3::hud::ProjectionScope hud(ctx, ps3::hud::Anchor::BottomCenter);
++    // The logo model holds the copyright line, so scale the prompt about the same point.
++    const ps3::hud::ProjectionScope hud(ctx, ps3::hud::Anchor::Center);
 +#endif
      Scr->draw(0.0f, 0.0f, ctx);
  }
@@ -9845,7 +9859,7 @@ index dbb90e9b01..6ecb248ca6 100644
      calcViewMtx(param_0);
  }
 diff --git a/src/d/d_msg_out_font.cpp b/src/d/d_msg_out_font.cpp
-index 9cab28a328..9f3b57413e 100644
+index 9cab28a328..60f22fd44f 100644
 --- a/src/d/d_msg_out_font.cpp
 +++ b/src/d/d_msg_out_font.cpp
 @@ -1,4 +1,7 @@
@@ -9866,6 +9880,30 @@ index 9cab28a328..9f3b57413e 100644
          mpPane[i] = JKR_NEW J2DPicture(img);
          switch (i) {
          case 0:
+@@ -280,6 +286,12 @@ void COutFont_c::createPane() {
+                                      JUtility::TColor(255, 255, 255, 255));
+             break;
+         }
++#if DUSK_PLATFORM_PS3
++        if (ps3::buttonGlyphs::isGlyph(img)) {
++            mpPane[i]->setBlackWhite(JUtility::TColor(0, 0, 0, 0),
++                                     JUtility::TColor(255, 255, 255, 255));
++        }
++#endif
+     }
+ 
+     field_0x240 = true;
+@@ -377,7 +389,9 @@ void COutFont_c::draw(J2DTextBox* i_textbox, f32 param_1, f32 param_2, f32 param
+                     break;
+                 case 5:
+                 case 6: {
+-#if TARGET_PC
++#if DUSK_PLATFORM_PS3
++                    // The replacements for the wide X and Y are square.
++#elif TARGET_PC
+                     if (dusk::version::isRegionJpn()) {
+                         posY -= 2.0f;
+                         sizeY -= 2.0f;
 diff --git a/src/d/d_s_logo.cpp b/src/d/d_s_logo.cpp
 index ab9f7984bc..9e2222a854 100644
 --- a/src/d/d_s_logo.cpp
