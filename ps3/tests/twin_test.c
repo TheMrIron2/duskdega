@@ -55,7 +55,7 @@ static void make(Frame* f, int t, float cam, int shuffle, int hide)
         i = o;
         if (hide && rand() % hide == 0) continue;
         d = &f->d[n];
-        mat(m, obj[i].rot + 0.01f * t, obj[i].x + obj[i].vx * t, obj[i].y, obj[i].z + obj[i].vz * t);
+        mat(m, obj[i].rot + (i % 17 == 5 ? 1.0f : 0.01f) * t, /* some turn fast, as hooves */ obj[i].x + obj[i].vx * t, obj[i].y, obj[i].z + obj[i].vz * t);
         mul(mv, f->view, m);
         if (i % 20 == 11) mat(mv, 0, 0, 0, 0); // vertices in the camera's space already, as grass and flowers
         if (n == 0) { memset(d->c, 0, sizeof(d->c)); } else memcpy(d->c, f->d[n - 1].c, sizeof(d->c));

@@ -6478,6 +6478,8 @@ static void apply_efb_scale(void)
 
 u32 ps3_twin_part[4]; // the frames not whole: too many setups, not the TV's shape, nothing drawn, no camera
 u32 ps3_twin_count[8]; // frames doubled; not: no history, not a whole frame, broken stream, no buffer, SPU error, program lost
+static u32 twin_refused[2]; // draws of a named object left at the new place: moved too far, turned too far
+static u32 twin_turned; // draws blended over a turn of more than 35 degrees
 static u32 twin_picks; // draws the twin SPU matched among several with one key
 static u32 twin_jumps; // texture scrolls that jumped by other than a whole number (half_tex)
 u32 ps3_twin_stat[8];  // sums: moved, camera, still, seeks, stream words, written words, the GP's wait in us
@@ -7000,6 +7002,9 @@ static int twin_make(u32 k, u32 words, u32* why)
     ps3_twin_stat[3] += result.seeks;
     ps3_twin_stat[7] += result.wraps;
     twin_picks += result.picks;
+    twin_refused[0] += result.refused[0];
+    twin_refused[1] += result.refused[1];
+    twin_turned += result.turned;
     if (result.jumps != 0 && twin_jumps < 3000) {
         u32 n = result.jumps < 4 ? result.jumps : 4, i;
 
@@ -7221,7 +7226,8 @@ static void twin_frame(u32 xfb)
         twin_skipped[0] = twin_skipped[1] = 0;
         memset(twin_us, 0, sizeof(twin_us));
         ps3_log("backend: twin scrolls that started again 2+ pictures away: %u so far, wraps %u; draws matched among "
-                "several of one key %u\n", ps3_twin_stat[7], twin_jumps, twin_picks);
+                "several of one key %u; objects not blended: %u moved too far, %u turned too far; blended over a wide turn %u\n",
+                ps3_twin_stat[7], twin_jumps, twin_picks, twin_refused[0], twin_refused[1], twin_turned);
         {
             extern u32 dev_zc_invalidates;
 

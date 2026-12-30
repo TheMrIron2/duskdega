@@ -320,6 +320,7 @@ static inline int persp(void)
 
 static int find(uint32_t key);
 static int last_match = -1;
+static int alone; // pick: the only one left with its key
 static int baked_alone = 1; // job flag: draws in the camera's space are not matched (lab: opt bakedmatch)
 
 // How far the draw now in A is from the last frame's in B (seek'd), had only the camera moved: the squared distance of its
@@ -401,7 +402,8 @@ static int pick(uint32_t key)
             }
         }
     }
-    if (n <= 1) {
+    alone = n <= 1;
+    if (alone) {
         return find(key);
     }
     if (first < 0) {
@@ -569,13 +571,18 @@ static void blend(uint32_t rec)
         res.t_pick += t0 - TICKS();
     }
     if (m >= 0) {
-        float far = (recs[rec].key & 0x80000000u) ? 600.0f : 40.0f, off, turn;
+        const int named = (recs[rec].key & 0x80000000u) != 0;
+        const float far = named ? 600.0f : 40.0f;
+        // One part of one object needs no likeness to be known again: a galloping hoof turns by 60 degrees in a tick, and
+        // held to the limit of the others it stood at its new place while the leg was half way. (1.4: 93 degrees.)
+        const float most = named && alone ? 1.4f : 0.25f;
+        float off, turn;
         uint32_t t0 = TICKS();
 
         seek(m);
         off = match_error(&turn);
         res.t_seek += t0 - TICKS();
-        if (off < far * far && turn < 0.25f && el(B[R_PROJ + 3], 2) == -1.0f) {
+        if (off < far * far && turn < most && el(B[R_PROJ + 3], 2) == -1.0f) {
             uint32_t t1 = TICKS();
 
             taken[m] = 1;
@@ -607,7 +614,11 @@ static void blend(uint32_t rec)
             baked_half();
             res.t_rows += t1 - TICKS();
             res.moved++;
+            res.turned += turn >= 0.25f;
             return;
+        }
+        if (named) {
+            res.refused[off < far * far]++;
         }
     }
     for (i = 0; i < R_TEX; i += 3) {

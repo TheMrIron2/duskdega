@@ -62,6 +62,8 @@ typedef struct TwinResult {
     uint32_t walks, logs, recs; // lab: hash chain steps (find, pick), log reads from main memory (log_at), draw setups
     // lab: SPU time in timebase ticks (79.8 MHz): all, matching + blending, writing rows out, logging rows + checkpoints
     uint32_t t_all, t_blend, t_emit, t_log;
+    uint32_t refused[2]; // draws of a named object left at the new place: moved too far, turned too far
+    uint32_t turned;     // draws blended over a turn of more than 35 degrees
     uint32_t t_pick, t_seek, t_rows, t_copy; // lab: inside blend: pick, seek + match_error, the row loop; copy_words
 } __attribute__((aligned(128))) TwinResult;
 
