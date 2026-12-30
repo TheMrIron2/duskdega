@@ -4,7 +4,9 @@
 // asks the stream callback (Dusklight's DSP mixer) for audio until a block is queued, and writes
 // that block a few blocks ahead of the hardware read position, as PS3 games feed their ports.
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -20,6 +22,10 @@
 extern "C" unsigned long long ps3_perf_now(void);
 extern "C" void ps3_perf_add(int phase, unsigned long long start);
 extern "C" volatile int ps3_opt_mixer; // lab A/B: 0 plays silence instead of running the mixer
+// For the log (ps3/reference_gx.c), which starts them again: blocks not ready in time, the fewest blocks ahead of the
+// read position at a write, the loudest sample (over 1 is cut off).
+extern "C" volatile unsigned ps3_audio_late = 0, ps3_audio_ahead = 99;
+extern "C" volatile float ps3_audio_peak = 0.0f;
 
 namespace {
 constexpr int Channels = 2;
@@ -46,6 +52,27 @@ bool audioInitialized = false;
 // The open stream, for ps3_audio_shutdown on the way out to the XMB.
 std::atomic<SDL_AudioStream*> openStream{nullptr};
 
+// One block of the stream's audio, silence when it is paused or has none.
+void nextBlock(SDL_AudioStream* stream, float* block) {
+    if (!stream->paused.load(std::memory_order_acquire) && stream->callback && ps3_opt_mixer) {
+        for (int attempts = 0; attempts < 8; ++attempts) {
+            {
+                std::lock_guard lock(stream->mutex);
+                if (stream->queued.size() >= static_cast<size_t>(BlockFloats)) {
+                    std::memcpy(block, stream->queued.data(), BlockFloats * sizeof(float));
+                    stream->queued.erase(stream->queued.begin(), stream->queued.begin() + BlockFloats);
+                    return;
+                }
+            }
+            const int needed = BlockFloats * static_cast<int>(sizeof(float));
+            const auto mixStart = ps3_perf_now();
+            stream->callback(stream->userdata, stream, needed, needed);
+            ps3_perf_add(5 /* PS3_PERF_MIX */, mixStart);
+        }
+    }
+    std::memset(block, 0, BlockFloats * sizeof(float));
+}
+
 void feed(SDL_AudioStream* stream) {
     CellAudioPortConfig config{};
     if (cellAudioGetPortConfig(stream->port, &config) != CELL_OK) {
@@ -56,36 +83,41 @@ void feed(SDL_AudioStream* stream) {
     float* ring = reinterpret_cast<float*>(static_cast<uintptr_t>(config.portAddr));
     const uint32_t blocks = static_cast<uint32_t>(config.nBlock);
     const uint32_t lookahead = blocks / 2;
+    uint32_t write = static_cast<uint32_t>((*readIndex + lookahead) % blocks);
     float block[BlockFloats];
 
+    // The mixer makes 800 samples at a time, which with many voices takes longer than a block (5.3 ms) lasts. The
+    // blocks therefore follow each other from an index of our own; one taken from the read index after mixing skipped
+    // a block, and played an old one, every time the mixer took that long.
     while (stream->running.load(std::memory_order_acquire)) {
         sys_event_t event;
         if (sysEventQueueReceive(stream->queue, &event, 100 * 1000) != 0) {
             continue;
         }
-        bool haveBlock = false;
-        if (!stream->paused.load(std::memory_order_acquire) && stream->callback && ps3_opt_mixer) {
-            for (int attempts = 0; attempts < 8; ++attempts) {
-                {
-                    std::lock_guard lock(stream->mutex);
-                    if (stream->queued.size() >= static_cast<size_t>(BlockFloats)) {
-                        std::memcpy(block, stream->queued.data(), sizeof(block));
-                        stream->queued.erase(stream->queued.begin(), stream->queued.begin() + BlockFloats);
-                        haveBlock = true;
-                        break;
-                    }
-                }
-                const int needed = static_cast<int>(sizeof(block));
-                const auto mixStart = ps3_perf_now();
-                stream->callback(stream->userdata, stream, needed, needed);
-                ps3_perf_add(5 /* PS3_PERF_MIX */, mixStart);
+        while (stream->running.load(std::memory_order_acquire)) {
+            uint32_t ahead = static_cast<uint32_t>((write + blocks - *readIndex % blocks) % blocks);
+            if (ahead == lookahead) {
+                break;
             }
+            nextBlock(stream, block);
+            ahead = static_cast<uint32_t>((write + blocks - *readIndex % blocks) % blocks);
+            if (ahead == 0 || ahead > lookahead) {
+                // The read position went past: go on just ahead of it.
+                ps3_audio_late++;
+                ahead = 2;
+                write = static_cast<uint32_t>((*readIndex + ahead) % blocks);
+            }
+            if (ahead < ps3_audio_ahead) {
+                ps3_audio_ahead = ahead;
+            }
+            float peak = ps3_audio_peak;
+            for (float sample : block) {
+                peak = std::max(peak, std::fabs(sample));
+            }
+            ps3_audio_peak = peak;
+            std::memcpy(&ring[write * BlockFloats], block, sizeof(block));
+            write = (write + 1) % blocks;
         }
-        if (!haveBlock) {
-            std::memset(block, 0, sizeof(block));
-        }
-        const uint32_t writeIndex = static_cast<uint32_t>((*readIndex + lookahead) % blocks);
-        std::memcpy(&ring[writeIndex * BlockFloats], block, sizeof(block));
     }
 }
 }  // namespace

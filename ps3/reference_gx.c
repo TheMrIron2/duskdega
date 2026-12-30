@@ -19,6 +19,8 @@
 #include "os/prof.h"
 #include "os/udplog.h"
 
+extern volatile unsigned ps3_audio_late, ps3_audio_ahead; // sdl_audio_cell.cpp
+extern volatile float ps3_audio_peak;
 extern void ps3_report_runtime_memory(const char* phase);
 extern void ps3_thp_profile_report(unsigned window, uint64_t span, uint64_t ticks_per_ms);
 
@@ -574,6 +576,11 @@ void ps3_perf_heartbeat(void)
                PM(d[PROF_COPY]), PM(d[PROF_PRESENT]), PM(d[PROF_GP_IDLE]), PM(d[PROF_GP_RSX]), PM(d[PROF_GP_FLIP]));
         // Per mille of wall time is also ms per second.
         printf("perf %u: audio mixer thread busy %u ms per second\n", n, PM(d[PROF_AUDIO_MIX]));
+        printf("perf %u: audio output: %u blocks late, at the least %u ahead, peak %.2f\n", n, ps3_audio_late, ps3_audio_ahead,
+               (double) ps3_audio_peak);
+        ps3_audio_late = 0;
+        ps3_audio_ahead = 99;
+        ps3_audio_peak = 0.0f;
 #undef PM
     }
     {
