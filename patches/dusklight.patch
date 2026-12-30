@@ -2112,7 +2112,7 @@ index 0dcaa3b..eb2e48e 100644
      JSULink<JPABaseEmitter>* pNext = NULL;
      for (JSULink<JPABaseEmitter>* pLink = pEmtrUseList[group_id].getFirst();
 diff --git a/libs/JSystem/src/JParticle/JPAResource.cpp b/libs/JSystem/src/JParticle/JPAResource.cpp
-index aaddb1a..e9cea41 100644
+index aaddb1ae5f..88dfda0a87 100644
 --- a/libs/JSystem/src/JParticle/JPAResource.cpp
 +++ b/libs/JSystem/src/JParticle/JPAResource.cpp
 @@ -16,9 +16,17 @@
@@ -2152,7 +2152,7 @@ index aaddb1a..e9cea41 100644
              // JPASetPointSize, JPASetLineWidth
              return;
          }
-@@ -1001,6 +1010,205 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
+@@ -1001,6 +1010,212 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
      }
  }
  
@@ -2163,6 +2163,12 @@ index aaddb1a..e9cea41 100644
 +extern "C" const void* GXPs3FifoAt(u32 mark);
 +extern "C" unsigned ps3_frame_serial;
 +extern "C" volatile int ps3_opt_ptclspu;
++extern "C" volatile int ps3_load_level; // rsx_backend.c
++
++// While the RSX is behind, half of the sprites that bend the picture are left out: the same ones in every frame.
++static bool haze_thin(const JPAResource* res) {
++    return ps3_load_level >= 2 && res->getEts() != nullptr && res->getEts()->isUseIndirect();
++}
 +volatile int ps3_opt_ptclspu = 1; // lab: 0 on the main thread, 2 both, compared
 +
 +static_assert(sizeof(PtclJob) == 512);
@@ -2253,6 +2259,7 @@ index aaddb1a..e9cea41 100644
 +    j.rot = work->mRotType;
 +    j.plane = work->mPlaneType;
 +    j.vtx_count = info.vtxCount;
++    j.thin = haze_thin(res);
 +    j.clr0 = useClr0;
 +    j.clr1 = useClr1;
 +    j.tex = useTexMtx;
@@ -2358,7 +2365,7 @@ index aaddb1a..e9cea41 100644
  static bool draw_particle_batch(JPAEmitterWorkData* work) {
      ZoneScoped;
  
-@@ -1039,6 +1247,52 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
+@@ -1039,6 +1254,57 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
      JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
                                                  work->mpEmtr->mAlivePtclBase.getFirst();
  
@@ -2368,6 +2375,7 @@ index aaddb1a..e9cea41 100644
 +    if (asIs) {
 +        PtclJob* job = nullptr;
 +        u32 mark = 0;
++        const bool thin = haze_thin(res);
 +        if (ps3_opt_ptclspu && node != work->mpEmtr->mAlivePtclBase.getEnd()) {
 +            job = spu_particles(work, useClr0, useClr1, info.hasPtclTexMtx);
 +            const u32 seq = job != nullptr ? spu_submit(job) : 0;
@@ -2390,6 +2398,10 @@ index aaddb1a..e9cea41 100644
 +            __builtin_prefetch(following != nullptr ? following->getObject() : nullptr);
 +            work->mpCurNode = node;
 +            ctx.age = particle->mAge;
++            if (thin && (reinterpret_cast<uintptr_t>(node) / sizeof(*node) & 1)) {
++                node = following;
++                continue;
++            }
 +            for (int i = res->mpDrawParticleFuncListNum - 1; i >= 0; i--) {
 +                (*res->mpDrawParticleFuncList[i])(work, particle, &ctx);
 +            }
@@ -8740,10 +8752,10 @@ index f2f4216..a4356b2 100644
  
  void mDoExt_3DlineMat2_c::setMaterial() {
 diff --git a/src/m_Do/m_Do_graphic.cpp b/src/m_Do/m_Do_graphic.cpp
-index 6bc98b2..c5066ab 100644
+index 6bc98b28a7..431daa7e6d 100644
 --- a/src/m_Do/m_Do_graphic.cpp
 +++ b/src/m_Do/m_Do_graphic.cpp
-@@ -408,6 +408,19 @@ DUSK_GAME_DATA TGXTexObj mDoGph_gInf_c::mFrameBufferTexObj;
+@@ -408,6 +408,20 @@ DUSK_GAME_DATA TGXTexObj mDoGph_gInf_c::mFrameBufferTexObj;
  
  DUSK_GAME_DATA TGXTexObj mDoGph_gInf_c::mZbufferTexObj;
  
@@ -8755,6 +8767,7 @@ index 6bc98b2..c5066ab 100644
 +extern "C" volatile int ps3_scratch_ready;
 +extern "C" { volatile int ps3_opt_bloom_merge = 1; }
 +extern "C" volatile int ps3_opt_prepass;
++extern "C" volatile int ps3_load_level; // rsx_backend.c: how far the effects are cut back, by the RSX's load
 +static void ps3LevelDepth() {
 +    dComIfGd_drawOpaListBG();
 +    dComIfGd_drawOpaListDarkBG();
@@ -8763,7 +8776,20 @@ index 6bc98b2..c5066ab 100644
  DUSK_GAME_DATA mDoGph_gInf_c::bloom_c mDoGph_gInf_c::m_bloom;
  
  DUSK_GAME_DATA Mtx mDoGph_gInf_c::mBlureMtx;
-@@ -1128,9 +1141,16 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
+@@ -1097,6 +1111,12 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
+                 }
+             }
+ 
++#if DUSK_PLATFORM_PS3
++            // The blur behind a target fades out while the RSX is behind. A cutscene's own focus stays.
++            if (ps3_load_level >= 2 && !dComIfGp_event_runCheck()) {
++                var_f28 = -255.0f;
++            }
++#endif
+             cLib_addCalc(&g_env_light.field_0x1264, var_f28, SREG_F(5) + 0.1f, SREG_F(4) + 100.0f, 0.0001f);
+             l_tevColor0.a = g_env_light.field_0x1264;
+             if (l_tevColor0.a <= -254) {
+@@ -1128,9 +1148,16 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
              u16 halfHeight = height >> 1;
              GXRenderModeObj* sp24 = JUTGetVideoManager()->getRenderMode();
              GXSetCopyFilter(GX_FALSE, NULL, GX_TRUE, sp24->vfilter);
@@ -8780,7 +8806,7 @@ index 6bc98b2..c5066ab 100644
              GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
              GXSetTexCopyDst(halfWidth, halfHeight,
                              (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_TRUE);
-@@ -1267,6 +1287,13 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
+@@ -1267,6 +1294,13 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
  #endif
  
              if (l_tevColor0.a > -255 && sp8 == 1) {
@@ -8794,7 +8820,7 @@ index 6bc98b2..c5066ab 100644
                  GXBegin(GX_QUADS, GX_VTXFMT0, 4);
                  GXPosition3s16(x_orig, y_orig_pos, -5);
                  GXTexCoord2s8(0, 0);
-@@ -1277,6 +1304,11 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
+@@ -1277,6 +1311,11 @@ static void drawDepth2(view_class* param_0, view_port_class* param_1, int param_
                  GXPosition3s16(x_orig, height, -5);
                  GXTexCoord2s8(0, 1);
                  GXEnd();
@@ -8806,7 +8832,7 @@ index 6bc98b2..c5066ab 100644
              }
  
              GXSetTevSwapModeTable(GX_TEV_SWAP3, GX_CH_BLUE, GX_CH_BLUE, GX_CH_BLUE, GX_CH_ALPHA);
-@@ -1440,6 +1472,16 @@ void mDoGph_gInf_c::bloom_c::remove() {
+@@ -1440,6 +1479,16 @@ void mDoGph_gInf_c::bloom_c::remove() {
  }
  
  #if TARGET_PC
@@ -8823,7 +8849,7 @@ index 6bc98b2..c5066ab 100644
  void mDoGph_gInf_c::bloom_c::draw2() {
      ZoneScoped;
      bool enabled = mEnable;
-@@ -1564,6 +1606,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
+@@ -1564,6 +1613,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
      }
  
      if (enabled) {
@@ -8831,7 +8857,7 @@ index 6bc98b2..c5066ab 100644
          GXCreateFrameBuffer(divRects[2].x + divRects[2].w, divRects[1].y + divRects[1].h);
          GXSetViewportRender(0.0f, 0.0f, width, height, 0.0f, 1.0f); // use oversized viewport to make the math easier
  
-@@ -1590,6 +1633,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
+@@ -1590,6 +1640,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
          GXSetTevColorS10(GX_TEVREG0, tevColor0);
          GXPixModeSync();
  
@@ -8839,7 +8865,7 @@ index 6bc98b2..c5066ab 100644
          // Create thresholded 1/2 image.
          divQuad(1);
  
-@@ -1597,6 +1641,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
+@@ -1597,6 +1648,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
          GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
          GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP0);
  
@@ -8847,7 +8873,7 @@ index 6bc98b2..c5066ab 100644
          // Downsample and filter from 1/2 EFB into 1/4.
          divCopySrc(1);
          GXTexObj* texPass0 = divCopyTex(Pass0, 2);
-@@ -1628,6 +1673,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
+@@ -1628,6 +1680,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
              GXSetTevAlphaOp(tevStage, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
          }
  
@@ -8855,7 +8881,7 @@ index 6bc98b2..c5066ab 100644
          // Successively downsample and apply blurs.
          static int divStart = 2;
          static int divNum = 6; // inclusive
-@@ -1657,6 +1703,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
+@@ -1657,6 +1710,7 @@ void mDoGph_gInf_c::bloom_c::draw2() {
          // All the way down at the bottom.
          divQuad(divNum);
  
@@ -8863,7 +8889,7 @@ index 6bc98b2..c5066ab 100644
          // Now successively alpha blend back up, don't blur anymore.
          GXSetNumTevStages(1);
          GXSetTevColorS10(GX_TEVREG1, {0, 0, 0, s16(255)});
-@@ -1677,8 +1724,10 @@ void mDoGph_gInf_c::bloom_c::draw2() {
+@@ -1677,8 +1731,10 @@ void mDoGph_gInf_c::bloom_c::draw2() {
          GXTexObj* texFinal = divCopyTex(FinalPass, 2);
          GXLoadTexObj(texFinal, GX_TEXMAP0);
  
@@ -8874,7 +8900,7 @@ index 6bc98b2..c5066ab 100644
          // Now blend our bloom into the real FB.
          GXSetTevColor(GX_TEVREG0, mBlendColor);
          GXSetNumTevStages(1);
-@@ -1740,7 +1789,26 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1740,7 +1796,26 @@ void mDoGph_gInf_c::bloom_c::draw() {
          GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_POS, GX_POS_XY, GX_S8, 0);
          #endif
          GXSetVtxAttrFmt(GX_VTXFMT0, GX_VA_TEX0, GX_TEX_ST, GX_S8, 0);
@@ -8902,7 +8928,7 @@ index 6bc98b2..c5066ab 100644
              GXSetNumTevStages(1);
              GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR_NULL);
              GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_ZERO, GX_CC_TEXC, GX_CC_C2, GX_CC_ZERO);
-@@ -1755,15 +1823,23 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1755,15 +1830,23 @@ void mDoGph_gInf_c::bloom_c::draw() {
              mDoGph_drawFilterQuad(4, 4);
          }
          if (enabled) {
@@ -8927,7 +8953,7 @@ index 6bc98b2..c5066ab 100644
              GXSetNumTevStages(3);
              GXSetTevOrder(GX_TEVSTAGE0, GX_TEXCOORD0, GX_TEXMAP0, GX_COLOR_NULL);
              GXSetTevColorIn(GX_TEVSTAGE0, GX_CC_TEXC, GX_CC_TEXA, GX_CC_HALF, GX_CC_ZERO);
-@@ -1805,6 +1881,7 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1805,6 +1888,7 @@ void mDoGph_gInf_c::bloom_c::draw() {
              GXSetTevSwapMode(GX_TEVSTAGE0, GX_TEV_SWAP0, GX_TEV_SWAP0);
              GXSetTevSwapMode(GX_TEVSTAGE1, GX_TEV_SWAP0, GX_TEV_SWAP0);
  
@@ -8935,7 +8961,7 @@ index 6bc98b2..c5066ab 100644
              // Downsample and filter from 1/2 EFB into 1/4 zBufferTex (tmp_tex1).
              void* zBufferTex = getZbufferTex();
              GXSetTexCopySrc(0, 0, width / 2, height / 2);
-@@ -1860,12 +1937,14 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1860,12 +1944,14 @@ void mDoGph_gInf_c::bloom_c::draw() {
              }
              GXPixModeSync();
  
@@ -8950,7 +8976,7 @@ index 6bc98b2..c5066ab 100644
              // Downsample EFB 1/4 to zBufferTex 1/8 (tmp_tex2).
              GXCopyTex(zBufferTex, GX_FALSE);
  
-@@ -1897,9 +1976,10 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1897,9 +1983,10 @@ void mDoGph_gInf_c::bloom_c::draw() {
              GXSetTexCopyDst(width / 4, height / 4, GX_TF_RGBA8, GX_FALSE);
              GXCopyTex(zBufferTex, GX_FALSE);
  
@@ -8962,7 +8988,7 @@ index 6bc98b2..c5066ab 100644
              // Copy back m_buffer to screen.
              GXInitTexObj(&tmp_tex2, m_buffer, width / 2, height / 2, GX_TF_RGBA8, GX_CLAMP, GX_CLAMP,
                           GX_FALSE);
-@@ -1917,9 +1997,14 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1917,9 +2004,14 @@ void mDoGph_gInf_c::bloom_c::draw() {
              GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
                              GX_TEVPREV);
              GXSetBlendMode(GX_BM_NONE, GX_BL_ONE, GX_BL_ONE, GX_LO_OR);
@@ -8978,7 +9004,7 @@ index 6bc98b2..c5066ab 100644
              // Now blend our bloom into the real FB.
              GXLoadTexObj(&tmp_tex1, GX_TEXMAP0);
              GXSetTevColor(GX_TEVREG0, mBlendColor);
-@@ -1931,10 +2016,47 @@ void mDoGph_gInf_c::bloom_c::draw() {
+@@ -1931,10 +2023,47 @@ void mDoGph_gInf_c::bloom_c::draw() {
              GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_A0);
              GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE,
                              GX_TEVPREV);
@@ -9026,7 +9052,7 @@ index 6bc98b2..c5066ab 100644
          }
      }
  }
-@@ -1964,7 +2086,9 @@ static void retry_captue_frame(view_class* param_0, view_port_class* param_1, in
+@@ -1964,7 +2093,9 @@ static void retry_captue_frame(view_class* param_0, view_port_class* param_1, in
          var_r24 = width >> 1;
          var_r23 = height >> 1;
          GXSetTexCopySrc(x_orig, y_orig_pos, width, height);
@@ -9037,7 +9063,7 @@ index 6bc98b2..c5066ab 100644
          GXSetTexCopyDst(width, height, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_FALSE);
  #else
          GXSetTexCopyDst(var_r24, var_r23, (GXTexFmt)mDoGph_gInf_c::getFrameBufferTimg()->format, GX_TRUE);
-@@ -2172,6 +2296,9 @@ static void drawItem3D() {
+@@ -2172,6 +2303,9 @@ static void drawItem3D() {
      j3dSys.reinitGX();
  }
  
@@ -9047,7 +9073,7 @@ index 6bc98b2..c5066ab 100644
  int mDoGph_Painter() {
      ZoneScoped;
  
-@@ -2184,7 +2311,9 @@ int mDoGph_Painter() {
+@@ -2184,7 +2318,9 @@ int mDoGph_Painter() {
      }
  
  #if TARGET_PC
@@ -9057,7 +9083,7 @@ index 6bc98b2..c5066ab 100644
  #endif
  
      #if DEBUG
-@@ -2218,7 +2347,13 @@ int mDoGph_Painter() {
+@@ -2218,7 +2354,13 @@ int mDoGph_Painter() {
      #endif
  
      dComIfGp_setCurrentGrafPort(&ortho);
@@ -9071,7 +9097,7 @@ index 6bc98b2..c5066ab 100644
  
      #if DEBUG
      // "↓↓↓↓↓↓↓↓↓↓ CPU time measuring start ↓↓↓↓↓↓↓↓↓↓"
-@@ -2238,7 +2373,13 @@ int mDoGph_Painter() {
+@@ -2238,7 +2380,13 @@ int mDoGph_Painter() {
              fapGm_HIO_c::startCpuTimer();
              #endif
  
@@ -9085,7 +9111,7 @@ index 6bc98b2..c5066ab 100644
  
              #if DEBUG
              // "drawing Shadow Texture (Rendering)"
-@@ -2274,6 +2415,9 @@ int mDoGph_Painter() {
+@@ -2274,6 +2422,9 @@ int mDoGph_Painter() {
  #ifdef TARGET_PC
              // FRAME INTERP NOTE: Call setViewMtx earlier so that it's interpolated in time for draw_info to use it
              j3dSys.setViewMtx(camera_p->view.viewMtx);
@@ -9095,7 +9121,7 @@ index 6bc98b2..c5066ab 100644
              JPADrawInfo draw_info(j3dSys.getViewMtx(), camera_p->view.fovy, camera_p->view.aspect);
              mDoGph_gInf_c::setWideZoomLightProjection(draw_info.mPrjMtx);
  #else
-@@ -2325,8 +2469,19 @@ int mDoGph_Painter() {
+@@ -2325,8 +2476,19 @@ int mDoGph_Painter() {
                  dKy_setLight_again();
              }
  #endif
@@ -9115,7 +9141,7 @@ index 6bc98b2..c5066ab 100644
  
              GXSetClipMode(GX_CLIP_ENABLE);
  
-@@ -2341,9 +2496,30 @@ int mDoGph_Painter() {
+@@ -2341,9 +2503,30 @@ int mDoGph_Painter() {
              fapGm_HIO_c::startCpuTimer();
              #endif
  
@@ -9146,7 +9172,7 @@ index 6bc98b2..c5066ab 100644
  
              if (fapGmHIO_getParticle()) {
                  GX_DEBUG_GROUP(dComIfGp_particle_drawFogPri0_B, &draw_info);
-@@ -2833,7 +3009,9 @@ int mDoGph_Painter() {
+@@ -2833,7 +3016,9 @@ int mDoGph_Painter() {
      #endif
  
  #if TARGET_PC
@@ -9156,7 +9182,7 @@ index 6bc98b2..c5066ab 100644
  #endif
  
      mDoGph_gInf_c::endRender();
-@@ -2841,6 +3019,9 @@ int mDoGph_Painter() {
+@@ -2841,6 +3026,9 @@ int mDoGph_Painter() {
      #if WIDESCREEN_SUPPORT
      mDoGph_gInf_c::offWideZoom();
      #endif

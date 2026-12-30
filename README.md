@@ -28,7 +28,9 @@ Built on [Dusklight](https://github.com/TwilitRealm/dusklight) (the PC port of t
   keeps its own mode, and the internal resolution follows it)
 - Frame rate modes: 30, 60 and uncapped (with V-sync off, up to ~80–90 fps at 720p)
 - Internal resolution 448p / 720p / 1080p and output resolution, switchable while playing
-- Optional 2x MSAA (off by default; its cost on a real PS3 is not measured yet)
+- Antialiasing: Auto by default, 4x MSAA that drops to 2x while the RSX is short of time (or fixed: off, 2x, 4x)
+- Up to 16x anisotropic filtering on surfaces, less on what one sees through
+- Effects step back while the RSX is behind at 2x, and return when there is time again
 - Rendering on the RSX: textures, TEV, bloom, screen copies, heat haze and other indirect
   effects, grass, menu map and minimap
 - Heavy work moved to the SPUs: in-between pictures, culling, grass vertex lighting, audio mixing

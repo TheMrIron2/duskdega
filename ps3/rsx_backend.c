@@ -12,6 +12,7 @@
 
 #include "os/diag.h"
 #include "spujob.h"
+#include "reference_gx.h"
 #include "twin.h"
 #include <unistd.h>
 #include "os/mem.h"
@@ -153,6 +154,7 @@ typedef struct FpEntry {
     u32 offset;
     u16 regs, texcoords, texcoords4, words;
     bool depth, half;
+    u8 bent; // config_bent
 } FpEntry;
 
 typedef struct VpEntry {
@@ -220,19 +222,41 @@ static DevTarget scratch_target;
 static const DevTarget* draw_target = &efb_target;
 static void* scratch_mem;
 static u32 scratch_off;
-// 2x MSAA (the menu, off by default): the EFB is memory of its own with two samples side by side in each pixel, colour
-// and depth. Every copy of it takes the mean of a pixel's colours in one filtered read (of its depths, the first), and
-// the finished picture is resolved into the scanout buffer that is shown (efb_copy); twin frames change that buffer
-// only, as both pictures of a frame are drawn in the same samples one after the other. The memory is made once, for
-// the largest EFB, at the first use, and stays: textures and copies leave more than 100 MB of the RSX's free.
-static struct { void *color, *depth; u32 color_off, depth_off, pitch; int mem; bool on; } aa;
-static volatile int aa_wanted;
+// MSAA: the EFB is memory of its own with two samples side by side in each pixel, or two rows of two, colour and depth.
+// Every copy of it takes the mean of a pixel's colours in one filtered read (of its depths, the first), and the finished
+// picture is resolved into the scanout buffer that is shown (efb_copy); twin frames change that buffer only, as both
+// pictures of a frame are drawn in the same samples one after the other. The memory is made once, for the largest EFB,
+// at the first use, and stays: textures and copies leave more than 100 MB of the RSX's free. Another number of samples
+// begins with a new recording (aa_step): only the tiles and ZCull change, and the RSX is waited for when that recording
+// goes to it, by when it is as good as done.
+static struct { void *color, *depth; u32 color_off, depth_off, pitch, size, samples, most; int mem; bool on; } aa;
+static volatile int aa_wanted = GX_MSAA_AUTO;
+// The RSX's time for a picture decides how many samples Auto takes and how much the effects may cost (load_step).
+static struct {
+    u32 samples, level;      // from the next recording on; level: effects cut back, 0 none
+    u32 us, last;            // a picture's time, the last frame's
+    u32 calm, need, since;   // frames with time to spare; as many as it takes to go up again; frames since it last went up
+    u32 hot, real;           // real: without the lab's
+    u32 from_us, from;       // what a picture took with the samples there were before the last change
+    float ratio;             // four samples' time to two's, as measured at the changes
+    u32 frames, over, most, changes[2], on4; uint64_t sum; // for the log
+} load = { .samples = 2, .need = 60, .since = 300, .ratio = 1.3f };
+// Level 1: less anisotropy. 2: also half of the sprites that bend the picture (heat haze: 4 to 5 ms at 1080p), and no blur
+// behind a target.
+#define LOAD_LEVELS 2
+volatile int ps3_load_level;       // for the game's thread
+volatile int ps3_opt_loadadd;      // lab: us more than measured
+static u32 pace_level;             // the recording's level
 #define TILE_AA_COLOR (DEV_SCAN_BUFS + 2)
 #define TILE_AA_DEPTH (DEV_SCAN_BUFS + 3)
+#define AA_LEAVES (40u << 20) // of the RSX's memory for textures, or it is two samples at most
 volatile int ps3_scratch_ready;
 // The RSX state matches the last GX draw; a copy pass clears these.
 static bool efb_bound, textures_bound;
 static const TexEntry* bound[8];
+static u8 bound_aniso[8]; // the anisotropy each unit has
+// The most samples along a slanted surface, for textures with smaller levels (lab: 1 the game's own, 2, 4, 8, 16).
+volatile int ps3_opt_aniso = 16;
 
 // The constants as the RSX has them (float bits), and the rows changed since the last upload.
 static float vc[C_COUNT][4];
@@ -715,6 +739,27 @@ static void fp_log(u32 at)
     }
 }
 
+// The units for which more anisotropy than the game's own is a waste: where a bent texture is read (heat haze, water)
+// jumps from pixel to pixel, and what bends it is only read for that.
+static u8 config_bent(const TevConfig* cfg)
+{
+    u32 bent = 0, straight = 0;
+    int i;
+
+    for (i = 0; i < cfg->nstages; i++) {
+        const TevStage* st = &cfg->st[i];
+        const bool ind = st->ind_on && st->ind_stage < cfg->nind;
+
+        if (ind) {
+            bent |= 1u << cfg->ind_tex[st->ind_stage];
+        }
+        if (st->tex >= 0) {
+            *((ind && st->ind_mtx != 0) || st->ind_add_prev ? &bent : &straight) |= 1u << st->tex;
+        }
+    }
+    return (u8) (bent & ~straight);
+}
+
 static const FpEntry* fp_get(const TevConfig* cfg)
 {
     u32 h = hash_bytes(cfg, sizeof(*cfg), 2166136261u), i;
@@ -728,6 +773,7 @@ static const FpEntry* fp_get(const TevConfig* cfg)
             }
             e->hash = h;
             e->cfg = *cfg;
+            e->bent = config_bent(cfg);
             return fp_build(e, tev_gen(cfg, &fp_scratch));
         }
         if (e->hash == h && memcmp(&e->cfg, cfg, sizeof(*cfg)) == 0) {
@@ -2006,7 +2052,7 @@ static void cloud_frame(void)
             heavy = us > 6000;
         } else {
             // The pixels the layer was laid over: how much of the sky is in view.
-            const u32 pixels = (dev_stamp_pixels(CLOUD_SLOT + 2 * f + 1) - dev_stamp_pixels(CLOUD_SLOT + 2 * f)) / (aa.on ? 2 : 1);
+            const u32 pixels = (dev_stamp_pixels(CLOUD_SLOT + 2 * f + 1) - dev_stamp_pixels(CLOUD_SLOT + 2 * f)) / (aa.on ? aa.samples : 1);
 
             ps3_cloud_stat[0]++;
             ps3_cloud_stat[2] = pixels;
@@ -2084,7 +2130,7 @@ static bool apply_state(const GpState* s)
     scale[2] = (memo.vp_olddepth ? 1.0f : -1.0f) * u2f(x[0x1C]) / 16777215.0f;
     scale[3] = 0.0f;
     // GX samples pixels at 7/12 of a pixel, the RSX at 1/2: as Dolphin, the image moves 1/12 pixel up and left.
-    // Not with two samples: at 1080p the right one of the last column then lay outside the picture and stayed black.
+    // Not with more samples: at 1080p the right one of the last column then lay outside the picture and stayed black.
     const float shift = aa.on ? 0.0f : 1.0f / 12.0f;
     offset[0] = u2f(x[0x1D]) - (float) ox - shift;
     offset[1] = u2f(x[0x1E]) - (float) oy - shift;
@@ -3329,6 +3375,7 @@ static TexEntry* tex_get(const GpState* s, int unit, DevTexture* d)
         d->max_lod = (u16) (((mode1 >> 8) & 0xFF) << 4);
     }
     d->lod_bias = (s16) ((s8) ((mode0 >> 9) & 0xFF) * 8);
+    d->aniso = (u8) (e->levels > 1 ? 1 << ((mode0 >> 19) & 3) : 1);
     return e;
 }
 
@@ -3396,8 +3443,24 @@ static u32 tex_binds;
 // The last bind_textures: a unit reads an EFB copy made in the frame being recorded (twin_mark tells the SPU).
 static bool draw_reads_copy;
 
-// Returns the units the config samples.
-static u32 bind_textures(const GpState* s, const TevConfig* cfg)
+// Draws one sees through (blended, no depth written: water, fog, light shafts, dust) lie over each other and over most of
+// the picture, soft as they are: they stay at this much.
+#define SOFT_ANISO 4
+
+static int draw_aniso(const GpState* s)
+{
+    const bool soft = (s->bp[0x41] & 1) && !((s->bp[0x40] >> 4) & 1);
+
+    // Under load the game's own for those, and SOFT_ANISO for the rest.
+    if (load.level != 0 && ps3_opt_aniso > SOFT_ANISO) {
+        return soft ? 1 : SOFT_ANISO;
+    }
+    return soft && ps3_opt_aniso > SOFT_ANISO ? SOFT_ANISO : ps3_opt_aniso;
+}
+
+// Returns the units the config samples. most: anisotropy for textures with smaller levels, unless the game's own is more;
+// the units in bent keep the game's own. (Copies of the screen have one level.)
+static u32 bind_textures(const GpState* s, const TevConfig* cfg, u32 bent, int most)
 {
     bool used[8] = { false };
     u32 frees = tex_frees, restarts = 0, mask = 0;
@@ -3447,10 +3510,20 @@ static u32 bind_textures(const GpState* s, const TevConfig* cfg)
             tex_check(tex_memo[i].e);
 #endif
         }
-        if (!same || !textures_bound || bound[i] != tex_memo[i].e) {
+        const u8 own = tex_memo[i].e != NULL ? tex_memo[i].d.aniso : 1;
+        const u8 aniso = tex_memo[i].e != NULL && tex_memo[i].d.levels > 1 && !((bent >> i) & 1) && own < most ? (u8) most : own;
+
+        if (!same || !textures_bound || bound[i] != tex_memo[i].e || bound_aniso[i] != aniso) {
             const TexEntry* e = tex_memo[i].e;
             const DevTexture* d = e != NULL ? &tex_memo[i].d : NULL;
+            DevTexture more;
 
+            if (d != NULL && d->aniso != aniso) {
+                more = *d;
+                more.aniso = aniso;
+                d = &more;
+            }
+            bound_aniso[i] = aniso;
             if (draw_ab & 256) {
                 dev_barrier();
             }
@@ -4143,6 +4216,7 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
     VpEntry* v;
     XfKey key;
     u32 numtexgens = s->xf_regs[0x3F] & 0xF, stamp, tex_ab, tco;
+    int most;
     bool tev_hit, tex_hit, reused = true, nospec, olddepth;
     u32 black;
     int i, k;
@@ -4339,7 +4413,8 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
     // The textures are checked again after a write to their registers, a TLUT load or a memory write
     // (bind_textures).
     stamp = ps3_mem_stamp();
-    tex_ab = draw_ab & (256 | 262144);
+    most = draw_aniso(s);
+    tex_ab = (draw_ab & (256 | 262144)) | (u32) most;
     tex_hit = memo.tex_ok && textures_bound && memo.tex_stamp == stamp && memo.tex_tluts == tlut_loads &&
               memo.tex_ab == tex_ab && (memo.tex_bp == s->bp_gen || tex_regs_same(s));
 #ifdef GX_TCACHE_CHECK
@@ -4350,7 +4425,7 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
         u32 binds = tex_binds;
 
         memcpy(was, bound, sizeof(was));
-        memo.tex_used = bind_textures(s, &f->cfg);
+        memo.tex_used = bind_textures(s, &f->cfg, f->bent, most);
         if (tex_hit && (tex_binds != binds || memcmp(was, bound, sizeof(was)) != 0) && errors++ < 20) {
             ps3_log("tcache check: kept bindings %u changed\n", kept);
         }
@@ -4362,7 +4437,7 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
 #endif
     if (!tex_hit) {
 #ifndef GX_TCACHE_CHECK
-        memo.tex_used = bind_textures(s, &f->cfg);
+        memo.tex_used = bind_textures(s, &f->cfg, f->bent, most);
 #endif
         for (i = 0; i < 8; i++) {
             if ((memo.tex_used >> i) & 1) {
@@ -5464,20 +5539,21 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
     float scale[4] = { dst->width * 0.5f, dst->height * -0.5f, 0.5f, 0.0f };
     float offset[4] = { dst->width * 0.5f, dst->height * 0.5f, 0.5f, 0.0f };
     // Native EFB pixels into the scaled surface, which is rounded up to whole pixels.
-    // Two samples are two texels side by side, a pixel's middle between them: a filtered read there is their mean.
+    // Two samples are two texels side by side, a pixel's middle between them: a filtered read there is their mean. So it is
+    // with four, in two rows.
     // (RPCS3 blends that read half with the next pixel to the right: its last column is half dark there.)
     // Without it (depths, and the map's colour numbers, whose mean would be another colour) the first one is read.
     const u32 samples = depth ? efb_target.samples : draw_target->samples;
-    const float left = samples == 2 && !mean ? -0.25f : 0.0f;
+    const float left = samples > 1 && !mean ? -0.25f : 0.0f, top = samples == 4 ? left : 0.0f;
     float u0 = (float) sx * efb_sx / (float) efb_w, u1 = (float) (sx + sw) * efb_sx / (float) efb_w;
     float v0 = (float) sy * efb_sy / (float) efb_h, v1 = (float) (sy + sh) * efb_sy / (float) efb_h;
-    if (samples == 2) {
+    if (samples > 1) {
         // Whole pixels, as the scissor of the draws has them: a filtered read a part of a pixel further takes in the
         // column beyond the picture.
         u0 = ((float) scale_x(sx) + left) / (float) efb_w;
         u1 = ((float) scale_x(sx + sw) + left) / (float) efb_w;
-        v0 = (float) scale_y(sy) / (float) efb_h;
-        v1 = (float) scale_y(sy + sh) / (float) efb_h;
+        v0 = ((float) scale_y(sy) + top) / (float) efb_h;
+        v1 = ((float) scale_y(sy + sh) + top) / (float) efb_h;
     }
     const float tc[4][2] = { { u0, v0 }, { u1, v0 }, { u1, v1 }, { u0, v1 } };
     CopyVertex* q;
@@ -5519,12 +5595,12 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
     memset(&t, 0, sizeof(t));
     t.offset = depth ? efb_target.depth_offset : draw_target->color_offset;
     t.pitch = depth ? efb_target.depth_pitch : draw_target->color_pitch;
-    t.width = (u16) (efb_w * (samples == 2 ? 2 : 1));
-    t.height = (u16) efb_h;
+    t.width = (u16) (efb_w * (samples > 1 ? 2 : 1));
+    t.height = (u16) (efb_h * (samples == 4 ? 2 : 1));
     t.levels = 1;
     t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
     // Depth bytes cannot be filtered.
-    t.min_filter = t.mag_filter = (linear || (mean && samples == 2)) && !depth ? DEV_FILTER_LINEAR : DEV_FILTER_NEAREST;
+    t.min_filter = t.mag_filter = (linear || (mean && samples > 1)) && !depth ? DEV_FILTER_LINEAR : DEV_FILTER_NEAREST;
     dev_texture(0, &t);
     tex_bind(0, NULL);
     use_vp(&copy_vp);
@@ -6324,42 +6400,73 @@ static bool tiled_buffers_ready(void)
     return true;
 }
 
-// Two samples a pixel for the EFB alloc_efb just made, when they are wanted and there is room.
+// The samples a pixel that the next recording is to have.
+static u32 aa_samples(void)
+{
+    const u32 n = aa_wanted == GX_MSAA_AUTO ? load.samples : (u32) aa_wanted;
+
+    return n < aa.most ? n : aa.most;
+}
+
+// Another number of samples, from the commands that follow on. The tiles change when these go to the RSX.
+static void aa_step(void)
+{
+    if (!aa.on || aa_samples() == aa.samples) {
+        return;
+    }
+    aa.samples = aa_samples();
+    efb_target.samples = (u16) aa.samples;
+    dev_multi_later(&efb_target, TILE_AA_COLOR, aa.size, twin.clear);
+    efb_bound = false;
+    memo.state_ok = false;
+}
+
+// MSAA waits for the scanout buffers, which it resolves into.
+static bool aa_due(void)
+{
+    return (aa_wanted != 0 && scan_ready > 0) != aa.on;
+}
+
+// More samples a pixel for the EFB alloc_efb just made, when they are wanted and there is room.
 static void aa_apply(void)
 {
     aa.on = false;
-    if (!aa_wanted) {
+    if (!aa_wanted || scan_ready <= 0) {
         return;
     }
     if (aa.mem == 0) {
-        // Whole blocks of 64 lines: the RSX clears those. The depths as tall as the plain ones (gx_rsx_init).
+        // Whole blocks of 64 lines: the RSX clears those. The depths at least as tall as the plain ones (gx_rsx_init).
         const u32 lines = ((u32) (EFB_HEIGHT * MAX_EFB_SY + 0.999f) + 63) & ~63u;
         const u32 depth_lines = ((u32) (576 * MAX_EFB_SY + 0.999f) + 63) & ~63u;
         const u32 want = (((u32) (EFB_WIDTH * MAX_EFB_SX + 0.999f)) * 8 + 63) & ~63u;
-        u32 csize, dsize;
 
         aa.pitch = dev_tiled_pitch(want);
-        csize = aa.pitch * lines;
-        dsize = aa.pitch * depth_lines;
         aa.mem = -1;
-        if (aa.pitch >= want) {
-            aa.color = dev_local_alloc(TILE_ALIGN, csize, &aa.color_off);
-            aa.depth = dev_local_alloc(TILE_ALIGN, dsize, &aa.depth_off);
-        }
-        if (aa.color != NULL && aa.depth != NULL && dev_tile_multi(TILE_AA_COLOR, aa.color_off, csize, aa.pitch, false)) {
-            if (dev_tile_multi(TILE_AA_DEPTH, aa.depth_off, dsize, aa.pitch, true)) {
-                aa.mem = 1;
-            } else {
+        // Four samples if that leaves room for the textures, else two.
+        for (aa.most = 4; aa.pitch >= want && aa.most >= 2 && aa.mem < 0; aa.most /= 2) {
+            void* rest = NULL;
+            u32 off;
+
+            aa.size = aa.pitch * (aa.most == 4 ? lines * 2 : depth_lines);
+            aa.color = dev_local_alloc(TILE_ALIGN, aa.size, &aa.color_off);
+            aa.depth = dev_local_alloc(TILE_ALIGN, aa.size, &aa.depth_off);
+            if (aa.color != NULL && aa.depth != NULL) {
+                rest = dev_local_alloc(TILE_ALIGN, AA_LEAVES, &off);
+            }
+            dev_local_free(rest);
+            if (rest != NULL && dev_tile_multi(TILE_AA_COLOR, aa.color_off, aa.size, aa.pitch, false, 2)) {
+                if (dev_tile_multi(TILE_AA_DEPTH, aa.depth_off, aa.size, aa.pitch, true, 2)) {
+                    aa.mem = 1;
+                    break;
+                }
                 dev_untile(TILE_AA_COLOR);
             }
-        }
-        if (aa.mem < 0) {
             dev_local_free(aa.color);
             dev_local_free(aa.depth);
             aa.color = aa.depth = NULL;
         }
-        ps3_log("backend: 2x MSAA: %u + %u KB, pitch %u: %s\n", csize >> 10, dsize >> 10, aa.pitch,
-                aa.mem > 0 ? "ready" : "no room, it stays off");
+        ps3_log("backend: MSAA: 2 x %u KB, pitch %u: %s, up to %u samples\n", aa.size >> 10, aa.pitch,
+                aa.mem > 0 ? "ready" : "no room, it stays off", aa.mem > 0 ? aa.most : 1);
     }
     if (aa.mem < 0 || !efb_tiled) {
         aa_wanted = 0;
@@ -6369,12 +6476,20 @@ static void aa_apply(void)
     efb_target.color_offset = aa.color_off;
     efb_target.depth_offset = aa.depth_off;
     efb_target.color_pitch = efb_target.depth_pitch = aa.pitch;
-    efb_target.samples = 2;
+    aa.samples = aa_samples();
+    efb_target.samples = (u16) aa.samples;
+    dev_multi_later(&efb_target, TILE_AA_COLOR, aa.size, twin.clear);
+    dev_multi_now();
 }
 
-void gx_rsx_set_msaa(int on)
+void gx_rsx_set_msaa(int mode)
 {
-    aa_wanted = on != 0;
+    aa_wanted = mode == GX_MSAA_AUTO || mode == 2 || mode == 4 ? mode : 0;
+}
+
+int gx_rsx_msaa_now(void)
+{
+    return aa.on ? (int) aa.samples : 1;
 }
 
 int gx_rsx_msaa(void)
@@ -6437,7 +6552,7 @@ static void apply_efb_scale(void)
     float old_sx = efb_sx, old_sy = efb_sy;
     int i;
 
-    const bool samples = (aa_wanted != 0) != aa.on;
+    const bool samples = aa_due();
 
     if (__atomic_exchange_n(&efb_req_pending, 0, __ATOMIC_ACQUIRE)) {
         gx_rsx_set_efb_scale(efb_req_sx, efb_req_sy);
@@ -6663,6 +6778,8 @@ static void twin_record(void)
     if (twin.seq[(k + 1) % TWIN_STREAMS] != 0) {
         ps3_spujob_wait(SPUQ_TWIN, twin.seq[(k + 1) % TWIN_STREAMS]);
     }
+    aa_step();
+    pace_level = load.level;
     dev_capture_begin(twin.stream[k], twin.stream_io[k], TWIN_STREAM_BYTES);
     twin.nsame = 0;
     dev_state_forget();
@@ -7041,31 +7158,146 @@ static int twin_make(u32 k, u32 words, u32* why)
     return mid;
 }
 
-// At the display copy to xfb, which the EFB itself became (scan_out): the recorded frame goes to the RSX and is shown,
-// and before it the frame in between. Then the recording starts again.
-// Uncapped: the RSX's time for each picture, by time stamps around each one's commands (4 frames of 3, read 4 frames
-// later), and whether a frame may have a second picture in between: three pictures have to fit in a game frame.
+// The load. Two pictures have to fit in the 33.3 ms of a game frame; they queue up for the TV, so one may take a little
+// longer than its 16.7 ms when the other does not. Too much for that: Auto goes from four samples to two at once, also when
+// the time rises towards it; with two samples already, effects are cut back a level. All of it returns, the effects first,
+// once there has been time to spare for a while, longer each time it did not last.
+#define LOAD_MOST 15800 // us a picture
+#define LOAD_SOON 14300 // from here on the rise over the last frame counts
+#define LOAD_BACK 13800 // what a picture may take after going up
+#define LOAD_NEED 60    // frames, 2 s
+#define LOAD_KEPT 300   // frames going up has to last
+
+// Pictures over the refresh: their time by stage goes to the log (stage_both), a few of them every 10 s at most.
+static void load_watch(void)
+{
+    static u32 left, wait, times;
+
+    if (left != 0) {
+        if (--left == 0) {
+            ps3_opt_gpuprof = 0;
+        }
+    } else if (wait != 0) {
+        wait--;
+    } else if (load.real > 16600 && !ps3_opt_gpuprof && times < 60) {
+        ps3_opt_gpuprof = 1;
+        left = 6; // stamps are read 4 frames later
+        wait = 300;
+        times++;
+    }
+    load.real = 0;
+}
+
+static void load_change(u32 samples, u32 level, bool up)
+{
+    if (up) {
+        load.since = 0;
+    } else if (load.since < LOAD_KEPT) {
+        load.need = load.need * 2 > 1200 ? 1200 : load.need * 2;
+    }
+    if (samples != load.samples) {
+        load.changes[up]++;
+        load.from = load.samples;
+        load.from_us = load.us;
+    }
+    load.samples = samples;
+    load.level = level;
+    load.calm = load.hot = load.last = 0;
+}
+
+// One frame's pictures took the RSX us each, with so many samples and effects cut back that far.
+static void load_step(u32 us, u32 samples, u32 level)
+{
+    const bool both = aa_wanted == GX_MSAA_AUTO && aa.on && aa.most == 4;
+    u32 ahead;
+
+    load.real = us;
+    us += (u32) ps3_opt_loadadd;
+    load.frames++;
+    load.sum += us;
+    load.over += us > 16600;
+    load.on4 += samples == 4;
+    load.most = us > load.most ? us : load.most;
+    if (samples != aa_samples() || level != load.level) {
+        return; // recorded before the last change
+    }
+    if (load.from != 0 && load.from != samples && us > 1000 && load.from_us > 1000) {
+        // The same view, a few frames apart.
+        float r = load.from == 4 ? (float) load.from_us / (float) us : (float) us / (float) load.from_us;
+
+        r = r < 1.02f ? 1.02f : r > 2.0f ? 2.0f : r;
+        load.ratio = (load.ratio + r) * 0.5f;
+    }
+    load.from = 0;
+    ahead = load.last != 0 && us > load.last && us > LOAD_SOON ? us + (us - load.last) * 2 : us;
+    load.us = load.last = us;
+    if (++load.since == LOAD_KEPT * 4) {
+        load.need = LOAD_NEED;
+    }
+    if (ahead > LOAD_MOST) {
+        load.calm = 0;
+        if (both && load.samples == 4) {
+            load_change(2, load.level, false);
+        } else if (++load.hot >= 2 && load.level < LOAD_LEVELS) {
+            load_change(load.samples, load.level + 1, false);
+        }
+        return;
+    }
+    load.hot = 0;
+    if (load.level != 0 ? us < LOAD_BACK : both && load.samples == 2 && !ps3_uncapped && (float) us * load.ratio < LOAD_BACK) {
+        if (++load.calm >= load.need) {
+            load_change(load.level != 0 ? load.samples : 4, load.level != 0 ? load.level - 1 : 0, true);
+        }
+    } else {
+        load.calm = 0;
+    }
+}
+
+// A picture without one in between. At 30 pictures a second there is time for everything.
+static u32 load_singles;
+static void load_single(void)
+{
+    if (++load_singles == 90) {
+        load.samples = 4;
+        load.level = 0;
+    }
+    aa_step();
+    dev_multi_now();
+}
+
+// The RSX's time for each picture, by time stamps around each one's commands (4 frames of up to 3), read as soon as the RSX
+// is past a frame; and, uncapped, whether a frame may have a second picture in between: three have to fit in a game frame.
 #define PACE_STAMP 520
-static u32 pace_frame, pace_pics[4];
-static u32 pace_pic_us; // the RSX's time for a picture, smoothed; 0 not known
+static u32 pace_frame, pace_read, pace_pics[4];
+static struct { uint64_t end; u32 samples, level; } pace_of[4]; // end: what the last stamp's slot held before
+static u32 pace_pic_us; // smoothed; 0 not known
 static int pace_two;
 
 static void pace_measure(void)
 {
-    const u32 f = pace_frame % 4;
-    u32 i, sum = 0;
+    for (; pace_read != pace_frame; pace_read++) {
+        const u32 f = pace_read % 4;
+        u32 i, sum = 0;
 
-    for (i = 0; i < pace_pics[f]; i++) {
-        const uint64_t a = dev_stamp_read(PACE_STAMP + f * 6 + i * 2), b = dev_stamp_read(PACE_STAMP + f * 6 + i * 2 + 1);
+        if (pace_pics[f] == 0) {
+            continue;
+        }
+        if (dev_stamp_read(PACE_STAMP + f * 6 + pace_pics[f] * 2 - 1) == pace_of[f].end) {
+            if (pace_frame - pace_read < 4) {
+                break;
+            }
+            continue;
+        }
+        for (i = 0; i < pace_pics[f]; i++) {
+            const uint64_t a = dev_stamp_read(PACE_STAMP + f * 6 + i * 2), b = dev_stamp_read(PACE_STAMP + f * 6 + i * 2 + 1);
 
-        sum += b > a && b - a < 100000000ull ? (u32) ((b - a) / 1000) : 0;
+            sum += b > a && b - a < 100000000ull ? (u32) ((b - a) / 1000) : 0;
+        }
+        sum /= pace_pics[f];
+        pace_pic_us = pace_pic_us == 0 ? sum : (pace_pic_us * 3 + sum) / 4;
+        load_step(sum, pace_of[f].samples, pace_of[f].level);
     }
-    if (pace_pics[f] != 0) {
-        const u32 us = sum / pace_pics[f];
-
-        pace_pic_us = pace_pic_us == 0 ? us : (pace_pic_us * 3 + us) / 4;
-    }
-    pace_pics[f] = 0;
+    pace_pics[pace_frame % 4] = 0;
     // Uncapped: as many pictures as the RSX has room for. A 33.3 ms frame holds 2 (60 a second) or 3 (90); in
     // between, the share of frames with 3 follows the room left (error diffusion), with 8% kept free.
     {
@@ -7086,6 +7318,11 @@ static void pace_stamp(bool end)
     const u32 f = pace_frame % 4;
 
     if (pace_pics[f] < 3) {
+        if (end) {
+            pace_of[f].end = dev_stamp_read(PACE_STAMP + f * 6 + pace_pics[f] * 2 + 1);
+            pace_of[f].samples = aa.on ? aa.samples : 1;
+            pace_of[f].level = pace_level;
+        }
         dev_stamp(PACE_STAMP + f * 6 + pace_pics[f] * 2 + end);
         pace_pics[f] += end;
     }
@@ -7106,6 +7343,8 @@ static void twin_clear(u32 k)
     dev_clear(true, true, false, twin.clear, 0);
 }
 
+// At the display copy to xfb, which the EFB itself became (scan_out): the recorded frame goes to the RSX and is shown,
+// and before it the frame in between. Then the recording starts again.
 static void twin_frame(u32 xfb)
 {
     GxRsxScreen screen = { false, { NULL, 0, 0, 0 } };
@@ -7146,13 +7385,10 @@ static void twin_frame(u32 xfb)
             const bool paced = ps3_uncapped && !dev_vsync();
             bool two;
 
-            if (paced) {
-                pace_frame++;
-                pace_measure();
-            } else {
-                pace_pic_us = 0;
-                pace_two = 0;
-            }
+            pace_frame++;
+            pace_measure();
+            load_watch();
+            ps3_load_level = (int) load.level;
             two = paced && ps3_opt_extra && pace_two;
 
             mid2 = two ? twin_make2(k, words) : -1;
@@ -7162,6 +7398,7 @@ static void twin_frame(u32 xfb)
         }
         present_twin_reason = (int) why;
         twin_pace_step = dev_vsync() ? 0 : mid2 >= 0 ? 2 : 3;
+        dev_multi_now(); // before the first stamp: it waits for the RSX
         if (mid2 >= 0) {
             twin_clear((u32) mid2);
             pace_stamp(false);
@@ -7171,20 +7408,16 @@ static void twin_frame(u32 xfb)
         }
         if (mid >= 0) {
             twin_clear((u32) mid);
-            if (ps3_uncapped && !dev_vsync()) {
-                pace_stamp(false);
-            }
+            pace_stamp(false);
             dev_call(twin.out_io[k]);
-            if (ps3_uncapped && !dev_vsync()) {
-                pace_stamp(true);
-            }
+            pace_stamp(true);
             twin_flip((u32) mid, &screen);
             // (The second frame goes without what the first one left the same: the SPU's jumps.)
             twin_skipped[1] += twin.nsame;
         }
         ps3_twin_count[why]++;
         if (words != 0) {
-            const bool stamp = ps3_uncapped && !dev_vsync() && why == 0;
+            const bool stamp = why == 0;
 
             if (stamp) {
                 pace_stamp(false);
@@ -7199,7 +7432,10 @@ static void twin_frame(u32 xfb)
         twin.fence[k] = dev_fence();
         twin.cur++;
     } else {
-        // Recording starts with the next frame.
+        // Recording starts with the next frame. What its pictures will take is not known: with two samples.
+        load_singles = 0;
+        load.samples = 2;
+        load.calm = load.last = load.from = 0;
         present_twin_reason = -2;
         twin_pace_step = dev_vsync() ? 0 : 3;
         twin.old_ok = false;
@@ -7238,6 +7474,14 @@ static void twin_frame(u32 xfb)
                 (u32) (twin_us[3] / 9576), dev_ring_used >> 10, twin_skipped[0] / 120, twin_skipped[1] / 120);
         twin_skipped[0] = twin_skipped[1] = 0;
         memset(twin_us, 0, sizeof(twin_us));
+        if (load.frames != 0) {
+            ps3_log("backend: load: RSX %u us a picture, most %u, %u of %u frames over 16.6 ms; samples %u (4 in %u frames), "
+                    "changes down %u up %u, four take %u%% of two; effects cut %u; frames to go up %u\n",
+                    (u32) (load.sum / load.frames), load.most, load.over, load.frames, aa.on ? aa.samples : 1, load.on4,
+                    load.changes[0], load.changes[1], (u32) (load.ratio * 100.0f), load.level, load.need);
+            load.frames = load.over = load.most = load.on4 = 0;
+            load.sum = 0;
+        }
         ps3_log("backend: twin scrolls that started again 2+ pictures away: %u so far, wraps %u; draws matched among "
                 "several of one key %u; objects not blended: %u moved too far, %u turned too far; blended over a wide turn %u\n",
                 ps3_twin_stat[7], twin_jumps, twin_picks, twin_refused[0], twin_refused[1], twin_turned);
@@ -7292,6 +7536,7 @@ static void twin_frame(u32 xfb)
 
 static void after_present(void);
 static void pending_changes(void);
+static void load_single(void);
 
 static void twin_mark_forget(void)
 {
@@ -7373,7 +7618,7 @@ void gx_rsx_present(u32 xfb)
     for (i = 0; i < XFBS; i++) {
         if ((xfbs[i].mem != NULL || xfbs[i].scan != 0) && xfbs[i].addr == xfb) {
             if (xfbs[i].twin) {
-                if (efb_req_pending || (aa_wanted != 0) != aa.on || scaled_copies_changed || swizzle_all_changed || fp_compact_changed) {
+                if (efb_req_pending || aa_due() || scaled_copies_changed || swizzle_all_changed || fp_compact_changed) {
                     twin_stop();
                     pending_changes();
                 }
@@ -7410,6 +7655,7 @@ void gx_rsx_present(u32 xfb)
             stats.presents++;
             after_present();
             pending_changes();
+            load_single();
             ps3_prof_lap(PROF_PRESENT, &t);
             return;
         }

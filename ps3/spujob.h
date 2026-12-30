@@ -123,7 +123,8 @@ typedef struct PtclJob {
     float cam[3][4], ybb[4]; // mPosCamMtx; mYBBCamMtx [1][1] [1][2] [2][1] [2][2]
     float tile[2], trans_x[2], trans_y[2], size_x[2], size_y[2], turn[2]; // per frame of age, at the start
     float vtx[8][5]; // x, y, z, s, t
-    uint32_t pad[8];
+    uint32_t thin; // only every other particle, by its place in memory: the same ones in every frame
+    uint32_t pad[7];
 } __attribute__((aligned(128))) PtclJob;
 
 // ---- Model matrices ----------------------------------------------------------------------------------------------

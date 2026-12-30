@@ -50,6 +50,8 @@ extern "C" volatile int ps3_opt_anmstat; // J3DModel.cpp: skeleton census
 extern "C" volatile int ps3_opt_mapprobe; // d_map_path.cpp: minimap rooms checked by value
 extern "C" volatile int ps3_opt_bgbox; // d_bg_s.cpp: ground checks skip places outside their box
 extern "C" volatile int ps3_opt_copybar; // rsx_backend.c: lab, waits around copy passes
+extern "C" volatile int ps3_opt_aniso;   // rsx_backend.c: the most anisotropy
+extern "C" volatile int ps3_opt_loadadd; // rsx_backend.c: us a picture is taken to need more
 extern "C" volatile int ps3_opt_ccpack; // c_cc_s.cpp: push-overlap pair filters on a packed array
 extern "C" volatile int ps3_opt_dlstmark; // d_drawlist.cpp: an RSX profiler stage per list entry kind
 extern "C" volatile int ps3_opt_heavyus; // rsx_backend.c: per-picture stage log threshold
@@ -453,7 +455,7 @@ constexpr RowText Rows[] = {
     {"V-sync", "Waits for the TV before each picture. Off can tear."},
     {"Internal resolution", "The size the game is drawn at. Lower is faster."},
     {"Output resolution", "The size sent to the TV."},
-    {"Antialiasing", "Smooths the edges of shapes. May cost frames at 1080p."},
+    {"Antialiasing", "Smooths edges. Auto: 4x, or 2x in busy scenes."},
     {"FPS counter", "Shows the frame rate in the corner."},
     {"Button prompts", "The buttons shown in the game."},
     {"Reverb", "The echo in caves and halls."},
@@ -541,6 +543,16 @@ uint32_t fpsFrames = 0;
 uint64_t fpsSince = 0;
 char fpsText[24] = "";
 
+const char* msaaName() {
+    static char text[24];
+    switch (gx_rsx_msaa()) {
+    case GX_MSAA_AUTO: std::snprintf(text, sizeof(text), "Auto (%dx)", gx_rsx_msaa_now()); return text;
+    case 2: return "MSAA 2x";
+    case 4: return "MSAA 4x";
+    default: return "Off";
+    }
+}
+
 // The current value of a row, as shown and logged.
 void rowValue(int r, char* out, size_t size) {
     using namespace ps3::warp;
@@ -550,7 +562,7 @@ void rowValue(int r, char* out, size_t size) {
     case RowVsync: std::snprintf(out, size, "%s", dev_vsync() ? "On" : "Off (tearing)"); break;
     case RowInternal: std::snprintf(out, size, "%s", RenderNames[renderIndex()]); break;
     case RowOutput: std::snprintf(out, size, "%up%s", outputHeight(), outputWanted ? " ..." : ""); break;
-    case RowAntialias: std::snprintf(out, size, "%s", gx_rsx_msaa() ? "MSAA 2x" : "Off"); break;
+    case RowAntialias: std::snprintf(out, size, "%s", msaaName()); break;
     case RowFps: std::snprintf(out, size, "%s", showFps ? "On" : "Off"); break;
     case RowButtons: std::snprintf(out, size, "%s", ps3::buttonGlyphs::playStation() ? "PlayStation" : "GameCube"); break;
     case RowPresentTrace:
@@ -709,7 +721,15 @@ void change(int dir) {
         dev_request_output(outputWanted);
         break;
     }
-    case RowAntialias: gx_rsx_set_msaa(!gx_rsx_msaa()); break;
+    case RowAntialias: {
+        static constexpr int modes[] = {0, 2, 4, GX_MSAA_AUTO};
+        int i = 0;
+        while (i < 3 && modes[i] != gx_rsx_msaa()) {
+            i++;
+        }
+        gx_rsx_set_msaa(modes[(i + (dir < 0 ? 3 : 1)) % 4]);
+        break;
+    }
     case RowFps: showFps = !showFps; break;
     case RowButtons: ps3::buttonGlyphs::setPlayStation(!ps3::buttonGlyphs::playStation()); break;
     case RowPresentTrace:
@@ -988,7 +1008,7 @@ extern "C" const char* ps3_menu_settings(void) {
                   ps3::warp::currentStage(), ps3::warp::currentRoom(), opts, benchMode ? "BENCH (no limiter), " : "",
                   FrameModeNames[frameMode.load()], sceneHold.load() ? "on" : "off",
                   ps3_opt_twin != 0, ps3_twin_ready != 0, ps3_twin_wanted != 0,
-                  dev_vsync() ? "on" : "off", ps3_gx_render_height(), dev_output_height(), gx_rsx_msaa() ? "MSAA 2x" : "off", ps3_gx_call_lists() ? "on" : "off",
+                  dev_vsync() ? "on" : "off", ps3_gx_render_height(), dev_output_height(), msaaName(), ps3_gx_call_lists() ? "on" : "off",
                   gx_rsx_scaled_copies() ? "scaled" : "native", gx_rsx_fp_compaction() ? "on" : "off",
                   gx_rsx_efb_tiling() ? "tiled" : "linear", gx_rsx_swizzle_all() ? "swizzled" : "linear",
                   dev_zcull() ? "on" : "off", dev_tex_flush_always() ? "flush every bind" : "flush on change",
@@ -1195,6 +1215,8 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "mapprobe")) ps3_opt_mapprobe = n1;
         else if (!std::strcmp(a, "anmstat")) ps3_opt_anmstat = n1;
         else if (!std::strcmp(a, "copybar")) ps3_opt_copybar = n1;
+        else if (!std::strcmp(a, "aniso")) ps3_opt_aniso = n1;
+        else if (!std::strcmp(a, "loadadd")) ps3_opt_loadadd = n1;
         else if (!std::strcmp(a, "texflush")) dev_set_tex_flush_always(n1);
         else if (!std::strcmp(a, "reverb")) ps3::warp::setReverb(n1 != 0);
         else if (!std::strcmp(a, "counter")) showFps = n1 != 0;
