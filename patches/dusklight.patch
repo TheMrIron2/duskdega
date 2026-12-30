@@ -9883,7 +9883,7 @@ index cc0258face..48bb6ddd1d 100644
      return res;
  }
 diff --git a/src/d/actor/d_a_title.cpp b/src/d/actor/d_a_title.cpp
-index 982bda141a..b2776c7df0 100644
+index 982bda141a..362c430273 100644
 --- a/src/d/actor/d_a_title.cpp
 +++ b/src/d/actor/d_a_title.cpp
 @@ -1,4 +1,7 @@
@@ -9894,7 +9894,22 @@ index 982bda141a..b2776c7df0 100644
  
  #include "JSystem/J2DGraph/J2DScreen.h"
  #include "JSystem/J2DGraph/J2DTextBox.h"
-@@ -437,6 +440,9 @@ int daTitle_c::Draw() {
+@@ -427,6 +430,14 @@ int daTitle_c::Draw() {
+     }
+ #endif
+ 
++#if DUSK_PLATFORM_PS3
++    // Until the logo's animation starts every layer of it has alpha 0 (titlelogo.brk/.bpk, frame 0), yet the RSX shaded
++    // them all: 4.2 ms a picture at 1080p all through the ride, enough to miss the refresh in the field.
++    if (mProcID <= 1 /* loadWait, logoDispWait */) {
++        return 1;
++    }
++#endif
++
+     J3DModelData* modelData = mpModel->getModelData();
+     cMtx_trans(mpModel->getBaseTRMtx(), IREG_F(7), IREG_F(8), IREG_F(9) + -430.0f);
+     mpModel->getBaseScale()->x = -1.0f;
+@@ -437,6 +448,9 @@ int daTitle_c::Draw() {
      mBtk.entry(modelData);
  
      IF_DUSK(dMenu_Collect3D_c::setViewPortOffsetY(0.0f));
@@ -9904,7 +9919,7 @@ index 982bda141a..b2776c7df0 100644
      dComIfGd_setListItem3D();
      mDoExt_modelUpdateDL(mpModel);
      dComIfGd_setList();
-@@ -487,6 +493,10 @@ static int daTitle_Create(fopAc_ac_c* i_this) {
+@@ -487,6 +501,10 @@ static int daTitle_Create(fopAc_ac_c* i_this) {
  
  void dDlst_daTitle_c::draw() {
      J2DGrafContext* ctx = dComIfGp_getCurrentGrafPort();

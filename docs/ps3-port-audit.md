@@ -12,6 +12,23 @@ still pending.
 
 ## 1. Measure the title sequence first
 
+### Cause of the dip
+
+The mid-40s stretch is limited by the RSX. In the console logs
+(`perf 13–19` and `120–126`) every picture there takes 17.9–20.9 ms
+against a 16.68 ms refresh. The title logo accounts for 4.24 ms of each.
+Its model was drawn in every picture of the ride, although all six layers
+have alpha 0 until `titlelogo.brk/.bpk` start playing. `daTitle_c::Draw`
+now leaves it out until then. Taking that time out of the logged pictures
+gives an average of 15.9 ms and a maximum of 16.7 ms in the heaviest
+window, with the heat-haze particles (4–5 ms) the largest stage left. A
+console run has to confirm the frame rate.
+
+The howling wolf at the end holds 58.5 fps for another reason. The main
+thread needs 34.1 ms per game frame there while the graphics thread
+waits for it. An RPCS3 profile puts most of its own work in the
+real-time shadow set-up (`shadow: real set`).
+
 The most consequential difference is how frames reach the display. Duskdega
 can paint once at 30 Hz and have the RSX draw twice, using the Twin SPU to
 produce the intermediate command stream. This saves CPU work but still pays
