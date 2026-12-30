@@ -573,7 +573,7 @@ void rowValue(int r, char* out, size_t size) {
     }
 }
 
-// The look comes from the disc: the heading font and the Options screen's pictures, read when first needed.
+// The look comes from the disc: the message font and the Options screen's pictures, read when first needed.
 std::vector<uint8_t> readDisc(const char* path) {
     std::vector<uint8_t> bytes;
     DVDFileInfo file;
@@ -600,7 +600,7 @@ void loadArt() {
     }
     tried = true;
     const uint64_t start = nowUs();
-    const bool loaded = ps3::menuArt::load(readDisc("/res/Fontus/rubyres.arc"), readDisc("/res/Layout/optres.arc"));
+    const bool loaded = ps3::menuArt::load(readDisc("/res/Fontus/fontres.arc"), readDisc("/res/Layout/optres.arc"));
     menuLog("menu pictures %s in %u ms", loaded ? "loaded" : "not found: plain look",
             static_cast<unsigned>((nowUs() - start) / 1000));
 }

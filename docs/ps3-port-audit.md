@@ -468,7 +468,8 @@ artwork displays on a PS3.
 `ps3/debug_menu.cpp` holds the pages (Display, Debug, Debug → Warp) and
 `ps3/menu_art.cpp` their look: the Options screen's frame, bracket and value
 fields on the 960×540 overlay. Its pictures come from `/res/Layout/optres.arc`
-and its lettering, the headings' Reishotai, from `/res/Fontus/rubyres.arc`.
+and its lettering, Rodan spaced as in the file select's prompts, from
+`/res/Fontus/fontres.arc`.
 Both are read once, when the overlay first shows something. Without them it
 falls back to plain fills and the Terminus font. The game's own `shot` leaves
 the overlay out. Use the `window:` step of `tools/rpcs3.py` to see it.

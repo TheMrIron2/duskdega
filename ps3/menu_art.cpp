@@ -293,12 +293,16 @@ void surface(const Picture& from, int x, int y, int w, int h, int step, Tint tin
     }
 }
 
-// A letter's picture from the sheets, or one of the built-in font's.
+// The game's prompts ("Confirm" on the file select): letters 11/12 as wide as the font has them, and 1/20 of the size
+// between them. In 1/256 pixels.
+constexpr int WidthTop = 11, WidthBottom = 12;
+
 int advance(unsigned ch, int size) {
     if (!art.letters) {
-        return PS3_FONT_W;
+        return PS3_FONT_W * 256;
     }
-    return (art.letters.widths[(ch - art.letters.first) * 2 + 1] * size + art.letters.cell / 2) / art.letters.cell;
+    const int width = art.letters.widths[(ch - art.letters.first) * 2 + 1];
+    return width * size * 256 * WidthTop / (art.letters.cell * WidthBottom) + size * 256 / 20;
 }
 
 unsigned printable(char c) {
@@ -306,8 +310,9 @@ unsigned printable(char c) {
     return ch < ' ' || ch > '~' ? '?' : ch;
 }
 
-void letters(int x, int y, const char* s, int size, std::uint32_t colour) {
-    for (; *s; ++s) {
+void letters(int left, int y, const char* s, int size, std::uint32_t colour) {
+    for (int pen = left * 256; *s; ++s) {
+        const int x = pen >> 8;
         const unsigned ch = printable(*s);
         if (!art.letters) {
             const auto* glyph = ps3_font[ch - PS3_FONT_FIRST];
@@ -320,12 +325,12 @@ void letters(int x, int y, const char* s, int size, std::uint32_t colour) {
         } else {
             const auto& f = art.letters;
             const unsigned code = ch - f.first, cell = code % f.sheet;
-            const int step = f.cell * 256 / size, before = f.widths[code * 2];
-            const int u = (cell % f.across * f.cell + before) * 256, v = cell / f.across * f.cell * 256;
-            const int w = std::min(advance(ch, size), (f.cell - before) * size / f.cell);
-            draw(f.sheets[code / f.sheet], x, y, w, size, u, v, step, step, {colour, colour});
+            const int step = f.cell * 256 / size, across = step * WidthBottom / WidthTop, before = f.widths[code * 2];
+            const int u = (cell % f.across * f.cell + before) * 256 - (pen & 255) * across / 256, v = cell / f.across * f.cell * 256;
+            const int w = std::min((advance(ch, size) >> 8) + 1, (f.cell - before) * 256 / across);
+            draw(f.sheets[code / f.sheet], x, y, w, size, u, v, across, step, {colour, colour});
         }
-        x += advance(ch, size);
+        pen += advance(ch, size);
     }
 }
 
@@ -439,12 +444,12 @@ void line(const ps3::menuArt::Line& line, int y, bool chosen) {
         frame(X, y, W, h, 0x80605530, 0x80302A14);
     }
     const std::uint32_t colour = line.warn ? Alarm : chosen ? Chosen : Faded;
-    shadowed(X + 14, y + (h - 22) / 2, line.name, 22, colour);
+    shadowed(X + 14, y + (h - 20) / 2, line.name, 20, colour);
     if (line.value[0]) {
         fill(FieldX, y + 3, FieldW, FieldH, chosen ? 0xFF2A2705 : 0xFF1C1A05, chosen ? 0xFF565010 : 0xFF38340B);
         frame(FieldX, y + 3, FieldW, FieldH, 0xFF0D0C04, chosen ? Gold : DarkGold);
-        int size = 20;
-        while (size > 13 && ps3::menuArt::textWidth(line.value, size) > FieldW - 12) {
+        int size = 18;
+        while (size > 10 && ps3::menuArt::textWidth(line.value, size) > FieldW - 12) {
             --size;
         }
         shadowed(FieldX + (FieldW - ps3::menuArt::textWidth(line.value, size)) / 2, y + (h - size) / 2, line.value, size,
@@ -476,7 +481,7 @@ void line(const ps3::menuArt::Line& line, int y, bool chosen) {
 namespace ps3::menuArt {
 bool load(std::span<const std::uint8_t> fonts, std::span<const std::uint8_t> options) {
     const auto fontArc = unpack(fonts), arc = unpack(options);
-    art.letters = font(find(fontArc, "reishotai_24_22.bfn"));
+    art.letters = font(find(fontArc, "rodan_b_24_22.bfn"));
     art.cracks = picture(arc, "tt_yakushima.bti");
     art.relief = picture(arc, "tt_kazari_kani_00.bti");
     art.scroll = picture(arc, "tt_gold_uzu_long2.bti");
@@ -493,7 +498,7 @@ int textWidth(const char* s, int size) {
     for (; *s; ++s) {
         w += advance(printable(*s), size);
     }
-    return w;
+    return (w + 255) >> 8;
 }
 
 void text(std::uint32_t* to, int x, int y, const char* s, int size, std::uint32_t colour) {
@@ -530,7 +535,7 @@ void page(std::uint32_t* to, const Page& page) {
     // What the line is for, and the buttons.
     fill(PanelX, FootY, PanelW, 24, 0xFF000000);
     frame(PanelX, FootY, PanelW, 24, DarkGold, Gold);
-    int size = 20;
+    int size = 18;
     while (size > 13 && textWidth(page.help, size) > PanelW - 20) {
         --size;
     }
@@ -546,8 +551,8 @@ void page(std::uint32_t* to, const Page& page) {
             constexpr int Glyphs[] = {0, 1, 10}; // Cross, Circle, D-pad
             x -= 22;
             button(Glyphs[static_cast<int>(prompts[i].button)], x, FootY + 28, 22);
-            x -= textWidth(prompts[i].text, 20) + 6;
-            shadowed(x, FootY + 29, prompts[i].text, 20, Cream);
+            x -= textWidth(prompts[i].text, 18) + 6;
+            shadowed(x, FootY + 30, prompts[i].text, 18, Cream);
             x -= 20;
         }
     }

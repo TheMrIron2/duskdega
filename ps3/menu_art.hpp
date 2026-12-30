@@ -25,7 +25,7 @@ struct Page {
     bool changes, acts; // what Left/Right and Cross do here
 };
 
-// The archives as they are on the disc (Yaz0-packed): the heading font's and the Options screen's.
+// The archives as they are on the disc (Yaz0-packed): the message font's and the Options screen's.
 bool load(std::span<const std::uint8_t> fonts, std::span<const std::uint8_t> options);
 bool ready();
 
