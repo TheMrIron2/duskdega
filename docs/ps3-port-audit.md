@@ -377,6 +377,23 @@ card prompts, gameplay HUD, dialogue, collection, item ring and map at
 1080p, and switched the last five between both styles. Letters, tutorial text, fishing, the Skip prompt and a console run
 remain.
 
+### GameCube adapter
+
+`ps3/gcadapter.c` is melee-ps3's driver for the Wii U adapter, moved from
+PSL1GHT's names to PS3DK's `cellUsbd`. `ps3/pad.cpp` merges the adapter's
+first connected pad into port 0, because the game has one player: both pads
+work at once and the one used last gets the rumble, which needs the
+adapter's second plug. L + R + START stands for SELECT.
+
+This port's `PADClamp` expects sticks that reach 127. A GameCube stick ends
+near 100, so `ps3/gcpad.hpp` widens it to come out of that clamp with the
+console's own values. `ps3/tests/gcpad_test.cpp` checks every position.
+
+RPCS3 has no emulated adapter. A temporary build bound the driver to the
+emulated Skylanders portal and replaced its reports: attach, configuration,
+both pipes, the init command, input and rumble transfers worked, as did
+movement, START and the menu combination. A real adapter and a PS3 remain.
+
 ## 4. Antialiasing and the cost of losing scanout
 
 Five one-thread groups cover main jobs, audio, culling, Twin and matrices

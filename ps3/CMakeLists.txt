@@ -275,7 +275,7 @@ endforeach()
 
 add_executable(dusklight_ps3_bootstrap
     bootstrap.cpp app_files.cpp debug_menu.cpp replay.cpp lab.cpp lab_link.c log_tee.c rsx_display.cpp aurora_gx_fifo.cpp gx_display_copy.cpp
-    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp hud_layout.cpp button_glyphs.cpp
+    os_platform.cpp pad.cpp gcadapter.c vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp hud_layout.cpp button_glyphs.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSContext.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMessage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMutex.cpp"
@@ -324,7 +324,7 @@ target_compile_features(dusklight_ps3_bootstrap PRIVATE cxx_std_20)
 target_link_libraries(dusklight_ps3_bootstrap PRIVATE
     "-Wl,--start-group" dusklight_ps3_engine JSystem_JFramework JSystem_JKernel JSystem_JUtility JSystem_JSupport JSystem_JGadget JSystem_J2DGraph
     dusklight_ps3_game ps3_warp_bridge ${JSYSTEM_LIBRARIES} aurora_ps3_mtx ps3_rvz "-Wl,--end-group"
-    ps3_reference_gx ps3_spujob gcm_cmd gcm_sys rsx sysutil sysutil_stub fs_stub audio_stub net sysmodule io lv2 m)
+    ps3_reference_gx ps3_spujob gcm_cmd gcm_sys rsx sysutil sysutil_stub fs_stub audio_stub net sysmodule io usbd_stub lv2 m)
 target_link_options(dusklight_ps3_bootstrap PRIVATE "-Wl,--gc-sections" "-Wl,--undefined=vx_start" "-Wl,--undefined=_Z6main01v")
 set_target_properties(dusklight_ps3_bootstrap PROPERTIES EXCLUDE_FROM_ALL TRUE)
 set_source_files_properties(memcard.cpp PROPERTIES COMPILE_DEFINITIONS TARGET_PC=1)
