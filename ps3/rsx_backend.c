@@ -5451,6 +5451,9 @@ static const FpEntry* copy_program(const float colmat[28], bool depth)
 // Lab: 1 = a full wait for the RSX's earlier draws before and after each copy pass (dev_barrier), 0 = none (the
 // target switch on each side already makes the next draw flush the texture cache): what the waits cost.
 volatile int ps3_opt_copybar = 0;
+// The next copy is one of the characters' shadow pictures, and waits in any case: it follows the drawing of them at once,
+// and without the wait it can be read before the last of them is in it (the shadow flickers; not on RPCS3).
+static bool copy_shadow;
 
 static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, const FpEntry* fp, bool linear,
                       bool depth, bool mean)
@@ -5493,7 +5496,7 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
         q[i].tc[1] = tc[i][1];
     }
     // The EFB is read as a texture: the draws into it must be done.
-    if (ps3_opt_copybar) {
+    if (ps3_opt_copybar || copy_shadow) {
         dev_barrier();
     }
     // A/B: no texture unit holds the destination while the copy renders into it, as Dolphin's PR 1689 (D3D).
@@ -5532,7 +5535,7 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
     bound_layout = NULL;
     dev_draw(DEV_PRIM_QUADS, 4);
     // Later draws may sample dst.
-    if (ps3_opt_copybar) {
+    if (ps3_opt_copybar || copy_shadow) {
         dev_barrier();
     }
 }
@@ -5952,7 +5955,10 @@ static void efb_copy(GpState* s)
 
                     dev_skip_begin(&skip);
                     // GX_CTF_R8 is the map (d_map_path.cpp), read back with a palette.
+                    // (d_drawlist.cpp dDlst_shadowControl_c::imageDraw: square, RGB5A3, at half the size.)
+                    copy_shadow = half && sw == sh && fmt == 5 && !depth;
                     copy_pass(&t, sx, sy, sw, sh, fp, half, depth, !depth && (intensity || fmt != 8));
+                    copy_shadow = false;
                     e->copy_cur = twin.cur;
                     e->copy_from = skip.at;
                     e->copy_to = dev_skip_end(&skip);
