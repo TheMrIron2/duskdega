@@ -1,5 +1,6 @@
 #include "debug_menu.hpp"
 #include "button_glyphs.hpp"
+#include "menu_art.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -12,7 +13,9 @@
 #include <ctime>
 #include <io/pad.h>
 #include <lv2/systime.h>
+#include <malloc.h>
 #include <optional>
+#include <span>
 #include <string>
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
@@ -20,13 +23,13 @@
 #include <vector>
 
 #include "app_files.hpp"
-#include "font_terminus16.h"
 #include "lab.hpp"
 #include "present_trace.hpp"
 #include "replay.hpp"
 #include "reference_gx.h"
 #include "spujob.h"
 #include "warp_bridge.hpp"
+#include <dolphin/dvd.h>
 #include "xmb_icon.hpp"
 
 extern "C" {
@@ -128,46 +131,9 @@ alignas(128) uint32_t canvas[2][W * H];
 int canvasIndex = 0;
 uint32_t serial = 1;
 
-constexpr uint32_t Panel = 0xD8101828, Border = 0xFF6878A0, Title = 0xFFFFD040, Text = 0xFFFFFFFF,
-                   Dim = 0xFFA0A8B8, Cursor = 0xFF3050A0, Shadow = 0xC0000000, Good = 0xFF80FF80, Warn = 0xFFFF9060;
+constexpr uint32_t Title = 0xFFF0C850, Text = 0xFFFFFFFF, Good = 0xFFB8E890, Warn = 0xFFFF9060;
 
 uint32_t* cur() { return canvas[canvasIndex]; }
-
-void fill(int x, int y, int w, int h, uint32_t c) {
-    for (int j = std::max(0, y); j < std::min(H, y + h); ++j) {
-        uint32_t* row = cur() + j * W;
-        for (int i = std::max(0, x); i < std::min(W, x + w); ++i) {
-            row[i] = c;
-        }
-    }
-}
-
-void text(int x, int y, const char* s, uint32_t c) {
-    for (; *s; ++s, x += PS3_FONT_W) {
-        const int ch = static_cast<unsigned char>(*s);
-        if (ch < PS3_FONT_FIRST || ch > PS3_FONT_LAST || x + PS3_FONT_W > W) {
-            continue;
-        }
-        const uint8_t* glyph = ps3_font[ch - PS3_FONT_FIRST];
-        for (int j = 0; j < PS3_FONT_H && y + j < H; ++j) {
-            if (y + j < 0) {
-                continue;
-            }
-            uint32_t* row = cur() + (y + j) * W + x;
-            for (int i = 0; i < PS3_FONT_W; ++i) {
-                if (glyph[j] & (0x80 >> i)) {
-                    row[i] = c;
-                }
-            }
-        }
-    }
-}
-
-// Text with a 1-pixel shadow, readable over the game without a panel.
-void label(int x, int y, const char* s, uint32_t c) {
-    text(x + 1, y + 1, s, Shadow);
-    text(x, y, s, c);
-}
 
 // ---- On-screen message ------------------------------------------------------------------------------------------
 
@@ -451,6 +417,7 @@ void takeScreenshot() {
 
 enum Row {
     RowResume,
+    RowDisplay,
     RowFrameRate,
     RowVsync,
     RowInternal,
@@ -459,8 +426,10 @@ enum Row {
     RowButtons,
     RowReverb,
     RowScreenshot,
+    RowDebug,
     RowPresentTrace,
     RowCulling,
+    RowWarpPage,
     RowRegion,
     RowMap,
     RowRoom,
@@ -472,34 +441,65 @@ enum Row {
     RowCount
 };
 
-constexpr const char* RowNames[] = {"Resume",      "Frame rate", "V-sync",   "Internal res", "Output res",   "FPS counter",
-                                    "Buttons",    "Reverb",     "Screenshot", "Present trace", "Tri culling", "Region", "Map", "Room",
-                                    "Spawn point", "Layer",      "Warp now", "Restart game", "Exit to XMB"};
-static_assert(sizeof(RowNames) / sizeof(RowNames[0]) == RowCount, "a name for each row");
-
-// The menu's sections: a heading above the first row of each.
-struct Section {
-    int first;
+struct RowText {
     const char* name;
+    const char* help;
 };
-constexpr Section Sections[] = {{RowFrameRate, "Display"}, {RowReverb, "Audio"}, {RowScreenshot, "Capture"},
-                                {RowRegion, "Warp"},       {RowRestart, "System"}};
-constexpr int SectionCount = sizeof(Sections) / sizeof(Sections[0]);
+constexpr RowText Rows[] = {
+    {"Resume", "Returns to the game."},
+    {"Display", "Frame rate, resolution and v-sync."},
+    {"Frame rate", "60 fps draws a picture between every two of the game's."},
+    {"V-sync", "Waits for the TV before each picture. Off can tear."},
+    {"Internal resolution", "The size the game is drawn at. Lower is faster."},
+    {"Output resolution", "The size sent to the TV."},
+    {"FPS counter", "Shows the frame rate in the corner."},
+    {"Button prompts", "The buttons shown in the game."},
+    {"Reverb", "The echo in caves and halls."},
+    {"Take a screenshot", "Saves the picture. L3 does it at any time."},
+    {"Debug", "Warping and measuring."},
+    {"Present trace", "Records when each picture reached the TV."},
+    {"Triangle culling", "Which triangles the SPUs drop before drawing."},
+    {"Warp", "Goes to any place in the game."},
+    {"Region", "The part of Hyrule."},
+    {"Map", "The place to go to."},
+    {"Room", "The room or area of the map."},
+    {"Spawn point", "Where Link appears in the room."},
+    {"Layer", "Which version of the map: time of day or story."},
+    {"Warp now", "Goes there straight away."},
+    {"Restart game", "Back to the title screen. Unsaved progress is lost."},
+    {"Exit to XMB", "Closes the game. Unsaved progress is lost."},
+};
+static_assert(sizeof(Rows) / sizeof(Rows[0]) == RowCount, "a name for each row");
 
-const char* sectionAt(int r) {
-    for (const Section& s : Sections) {
-        if (s.first == r) {
-            return s.name;
-        }
-    }
-    return nullptr;
+constexpr Row MainRows[] = {RowResume, RowDisplay, RowButtons, RowReverb, RowScreenshot, RowDebug, RowRestart, RowExit};
+constexpr Row DisplayRows[] = {RowFrameRate, RowVsync, RowInternal, RowOutput, RowFps};
+constexpr Row DebugRows[] = {RowWarpPage, RowPresentTrace, RowCulling};
+constexpr Row WarpRows[] = {RowRegion, RowMap, RowRoom, RowPoint, RowLayer, RowWarp};
+
+enum PageId { PageMain, PageDisplay, PageDebug, PageWarp, PageCount };
+struct PageRows {
+    const char* title;
+    std::span<const Row> rows;
+    PageId parent;
+};
+constexpr PageRows Pages[] = {{"Duskdega", MainRows, PageMain},
+                              {"Display", DisplayRows, PageMain},
+                              {"Debug", DebugRows, PageMain},
+                              {"Warp", WarpRows, PageDebug}};
+static_assert(sizeof(Pages) / sizeof(Pages[0]) == PageCount, "rows for each page");
+PageId page = PageMain;
+int cursors[PageCount]{};  // each page remembers its line
+
+Row row() { return Pages[page].rows[cursors[page]]; }
+
+PageId opens(Row r) {
+    return r == RowDisplay ? PageDisplay : r == RowDebug ? PageDebug : r == RowWarpPage ? PageWarp : PageMain;
 }
 
 bool menuOpen = false;
 bool traceGpuProfile = true;
 uint64_t traceStartAt = 0;
 std::optional<int> tracePreviousGpuProfile;
-int row = 0;
 
 // ---- Automatic GPU test ------------------------------------------------------------------------------------------
 // One press runs every phase in turn: a baseline, textures linear, textures swizzled, then each painter stage skipped
@@ -573,101 +573,99 @@ void rowValue(int r, char* out, size_t size) {
     }
 }
 
-// Compact, in the top-left corner: 8x16 text on the 960x540 canvas is 16x32 pixels at 1080p.
-void drawMenu() {
-    constexpr int X = 8, Y = 8, PW = 392, LineH = 18;
-    const int PH = 30 + (RowCount + SectionCount) * LineH + 24;
-    fill(X - 1, Y - 1, PW + 2, PH + 2, Border);
-    fill(X, Y, PW, PH, Panel);
-    text(X + 8, Y + 6, "DUSKDEGA PS3 DEBUG", Title);
+// The look comes from the disc: the heading font and the Options screen's pictures, read when first needed.
+std::vector<uint8_t> readDisc(const char* path) {
+    std::vector<uint8_t> bytes;
+    DVDFileInfo file;
+    if (!DVDOpen(path, &file)) {
+        return bytes;
+    }
+    // DVD reads take whole 32-byte blocks to a 32-byte boundary.
+    const size_t size = (file.length + 31) & ~31u;
+    if (void* block = memalign(32, size)) {
+        if (DVDReadPrio(&file, block, size, 0, 2) > 0) {
+            const auto* first = static_cast<const uint8_t*>(block);
+            bytes.assign(first, first + file.length);
+        }
+        std::free(block);
+    }
+    DVDClose(&file);
+    return bytes;
+}
 
+void loadArt() {
+    static bool tried = false;
+    if (tried) {
+        return;
+    }
+    tried = true;
+    const uint64_t start = nowUs();
+    const bool loaded = ps3::menuArt::load(readDisc("/res/Fontus/rubyres.arc"), readDisc("/res/Layout/optres.arc"));
+    menuLog("menu pictures %s in %u ms", loaded ? "loaded" : "not found: plain look",
+            static_cast<unsigned>((nowUs() - start) / 1000));
+}
+
+void drawMenu() {
     clampWarp();
-    char value[128];
-    int y = Y + 28;
-    for (int r = 0; r < RowCount; ++r, y += LineH) {
-        if (const char* section = sectionAt(r)) {
-            char heading[40];
-            std::snprintf(heading, sizeof(heading), "-- %s --", section);
-            text(X + 8, y + 1, heading, Title);
-            y += LineH;
-        }
-        if (r == row) {
-            fill(X + 4, y - 1, PW - 8, LineH, Cursor);
-        }
+    const PageRows& shown = Pages[page];
+    static char values[RowCount][128];
+    ps3::menuArt::Line lines[RowCount];
+    for (size_t i = 0; i < shown.rows.size(); ++i) {
+        const Row r = shown.rows[i];
         const bool armed = (r == RowExit && exitArmed) || (r == RowRestart && restartArmed);
-        const char* name = r == RowExit && exitArmed       ? "Exit: press X again"
-                           : r == RowRestart && restartArmed ? "Restart: press X again"
-                                                             : RowNames[r];
-        text(X + 8, y + 1, name, armed ? Warn : Text);
-        rowValue(r, value, sizeof(value));
-        if (value[0]) {
-            char shown[140];
-            std::snprintf(shown, sizeof(shown), "< %.30s >", value);
-            text(X + 128, y + 1, shown, Text);
-        }
+        rowValue(r, values[i], sizeof(values[i]));
+        lines[i] = {Rows[r].name, values[i], opens(r) != PageMain, armed};
     }
-    const char* help = "Cross OK  Circle/SELECT close  L3 screenshot";
-    if (row == RowPresentTrace) {
-        help = ps3::presentTrace::active() ? "Cross stops and saves" : "Cross starts  Left/Right changes mode";
-    }
-    text(X + 8, Y + PH - 20, help, Dim);
+    const Row r = row();
+    const bool tracing = r == RowPresentTrace && ps3::presentTrace::active();
+    const bool acts = r == RowResume || r == RowScreenshot || r == RowPresentTrace || r == RowWarp || r == RowRestart ||
+                      r == RowExit || opens(r) != PageMain;
+    const char* help = r == RowExit && exitArmed         ? "Press again to close the game."
+                       : r == RowRestart && restartArmed ? "Press again to go back to the title screen."
+                       : tracing                         ? "Recording. Press to stop and save."
+                                                         : Rows[r].help;
+    ps3::menuArt::page(cur(), {{lines, shown.rows.size()}, cursors[page], help, page != PageMain,
+                               values[cursors[page]][0] != 0 && !tracing, acts});
 }
 
 void redraw() {
+    using namespace ps3;
     const bool message = messageUntil > nowUs();
     const bool center = centerUntil > nowUs();
     if (!menuOpen && !showFps && !message && !testActive && !center) {
         ps3_gx_set_overlay(nullptr, serial);
         return;
     }
+    loadArt();
     canvasIndex ^= 1;
     std::memset(cur(), 0, sizeof(canvas[0]));
     if (menuOpen) {
         drawMenu();
     }
-    // With the menu open, the counter and messages go to the right of it.
-    const int x = menuOpen ? 412 : 8;
     if (showFps) {
-        label(x, 8, fpsText, Good);
+        menuArt::label(cur(), 16, 8, fpsText, Good);
     }
     if (message) {
-        label(x, showFps ? 28 : 8, messageText, messageColor.load());
+        // Below the menu's window while it is open.
+        menuArt::label(cur(), 16, menuOpen ? 500 : showFps ? 32 : 8, messageText, messageColor.load());
     }
     if (testActive) {
-        label(x, 48, progressText, Title);
+        menuArt::label(cur(), 16, 56, progressText, Title);
     }
     if (center) {
-        // Big and centred: each glyph pixel drawn 3x3 on the 960x540 canvas.
-        const int len = static_cast<int>(std::strlen(centerText)), scale = 3;
-        const int w = len * PS3_FONT_W * scale, h = PS3_FONT_H * scale;
-        const int x0 = (W - w) / 2, y0 = (H - h) / 2;
-        fill(x0 - 16, y0 - 12, w + 32, h + 24, Panel);
-        for (int i = 0; i < len; ++i) {
-            const int ch = static_cast<unsigned char>(centerText[i]);
-            if (ch < PS3_FONT_FIRST || ch > PS3_FONT_LAST) {
-                continue;
-            }
-            const uint8_t* glyph = ps3_font[ch - PS3_FONT_FIRST];
-            for (int j = 0; j < PS3_FONT_H; ++j) {
-                for (int b = 0; b < PS3_FONT_W; ++b) {
-                    if (glyph[j] & (0x80 >> b)) {
-                        fill(x0 + (i * PS3_FONT_W + b) * scale, y0 + j * scale, scale, scale, Good);
-                    }
-                }
-            }
-        }
+        menuArt::plate(cur(), centerText);
     }
     ps3_gx_set_overlay(cur(), ++serial);
 }
 
-void logChange(int r) {
+void logChange(Row r) {
     char value[128];
     rowValue(r, value, sizeof(value));
-    menuLog("%s -> %s", RowNames[r], value);
+    menuLog("%s -> %s", Rows[r].name, value);
 }
 
 void change(int dir) {
-    switch (row) {
+    switch (row()) {
     case RowFrameRate: {
         const int was = frameMode.load();
         frameMode = FrameOrder[wrap(frameOrderIndex() + dir, FrameOrderCount)];
@@ -726,7 +724,7 @@ void change(int dir) {
     default: return;
     }
     clampWarp();
-    logChange(row);
+    logChange(row());
     dirty = true;
 }
 
@@ -846,8 +844,14 @@ void stepGpuTest(uint64_t now) {
 }
 
 void activate() {
-    switch (row) {
+    switch (row()) {
     case RowResume: closeMenu("Resume"); break;
+    case RowDisplay:
+    case RowDebug:
+    case RowWarpPage:
+        page = opens(row());
+        menuLog("page %s", Pages[page].title);
+        break;
     case RowScreenshot:
         closeMenu("Screenshot");
         menuLog("screenshot (menu)");
@@ -1010,6 +1014,8 @@ void onPad(u16 d1, u16 d2, PADStatus& status) {
                 ps3::presentTrace::command(0);
             }
             menuOpen = true;
+            page = PageMain;
+            cursors[page] = 0;
             exitArmed = false;
             restartArmed = false;
             dirty = true;
@@ -1027,13 +1033,13 @@ void onPad(u16 d1, u16 d2, PADStatus& status) {
             repeatAt = now + 90000;
         }
         if (step & PAD_CTRL_UP) {
-            row = wrap(row - 1, RowCount);
+            cursors[page] = wrap(cursors[page] - 1, Pages[page].rows.size());
             exitArmed = false;
             restartArmed = false;
             dirty = true;
         }
         if (step & PAD_CTRL_DOWN) {
-            row = wrap(row + 1, RowCount);
+            cursors[page] = wrap(cursors[page] + 1, Pages[page].rows.size());
             exitArmed = false;
             restartArmed = false;
             dirty = true;
@@ -1048,7 +1054,14 @@ void onPad(u16 d1, u16 d2, PADStatus& status) {
             activate();
         }
         if (pressed2 & PAD_CTRL_CIRCLE) {
-            closeMenu("O");
+            if (page != PageMain) {
+                page = Pages[page].parent;
+                exitArmed = false;
+                restartArmed = false;
+                dirty = true;
+            } else {
+                closeMenu("O");
+            }
         }
     }
 

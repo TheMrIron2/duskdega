@@ -275,7 +275,7 @@ endforeach()
 
 add_executable(dusklight_ps3_bootstrap
     bootstrap.cpp app_files.cpp debug_menu.cpp replay.cpp lab.cpp lab_link.c log_tee.c rsx_display.cpp aurora_gx_fifo.cpp gx_display_copy.cpp
-    os_platform.cpp pad.cpp gcadapter.c vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp hud_layout.cpp button_glyphs.cpp
+    os_platform.cpp pad.cpp gcadapter.c vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp hud_layout.cpp button_glyphs.cpp menu_art.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSContext.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMessage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMutex.cpp"

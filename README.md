@@ -34,8 +34,8 @@ Built on [Dusklight](https://github.com/TwilitRealm/dusklight) (the PC port of t
 - Sound through cellAudio, DualShock 3 input, memory card saves
 - Experimental: GameCube controller through the USB adapter (Wii U type, `057e:0337`), next to or in place of
   the DualShock 3; **L + R + START** opens the debug menu. Not yet tried on a real adapter
-- PlayStation or GameCube button prompts (debug menu, Display → Buttons)
-- Debug menu (**SELECT**), grouped into Display, Audio, Capture, Warp and System: frame rate,
+- PlayStation or GameCube button prompts (debug menu)
+- Menu (**SELECT**) in the style of the game's Options screen, with Display and Debug pages: frame rate,
   V-sync, internal/output resolution, FPS counter, screenshots, warp, restart, safe exit to the XMB
 - **L3** takes a screenshot (to USB `/dev_usb000/screenshots` and the game folder)
 - The package includes custom XMB artwork
