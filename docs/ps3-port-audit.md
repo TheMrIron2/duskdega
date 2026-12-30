@@ -121,12 +121,9 @@ chroma tiles. The host strip decoder matched the previous decoder byte
 for byte on all 3,778 frames. The largest compressed picture was 40,836
 bytes, within the SPE worker's 96 KiB input limit.
 
-For a console comparison, keep the same output mode and let one movie
-loop run with the default PPU decoder. Then select **1 SPE** under
-SELECT → Capture → Movie decoder for the next loop. Compare steady
-movie windows with the menu closed. Use unique pictures/s and empty
-requests to judge motion, and the decoder and disc timings to locate
-stalls. The movie's source rate is 29.97 fps, or 33.37 ms per picture.
+Use unique pictures/s and empty requests to judge motion, and the decoder
+and disc timings to locate stalls. The movie's source rate is 29.97 fps,
+or 33.37 ms per picture.
 
 The first PPU instrumented run measured a median of 20.0 new pictures/s
 and a median window-average decode time of 44.17 ms over `perf 46–104`.
@@ -158,14 +155,12 @@ pictures/s. The median window-average decode time was 43.8 ms on the PPU
 and 41.3 ms on the SPE. The matrix/movie worker used 78% of an SPE in the
 median window, and culling submitted zero jobs during either sample.
 
-Select **2 SPEs** under SELECT → Capture → Movie decoder before the next
-FMV. It borrows the matrix and general workers and keeps two independent
-source frames in flight. Results retire in disc order, and any frame a
-worker cannot decode uses the PPU. Keep culling and display settings
-fixed and compare against **1 SPE**. The `THP workers` log line reports
-each worker's completed jobs and service time, while `THP` reports new
-pictures drawn and empty requests. The menu selection applies at the
-start of a movie.
+Movie playback automatically borrows the matrix and general SPE workers
+and keeps two independent source frames in flight. Results retire in
+disc order. Unsupported inputs and worker errors still use the PPU
+fallback. The `THP workers` log line reports each worker's completed jobs
+and service time, while `THP` reports new pictures drawn and empty
+requests.
 
 The two-SPE console run reached a median of 29.9 new pictures/s over
 `perf 46–105`, with about 30 decoded jobs per two-second window on each
@@ -320,6 +315,13 @@ that setting off. The corrected draw path applies geometry scaling for
 the orthographic graph and only transforms clips when scissoring is in
 use. The log reports the first transformed life and rupee/key picture
 with its before and after pixel dimensions.
+
+The follow-up log had no transformed-picture lines. Its renderer entry
+point was `010a4e00`, while the linked scissor-fix executable had
+`010a4fd8`. The USA disc's stock layout puts the heart sprites under
+`heart_n` and the rupee and key sprites under `r_k_n`, the two groups
+selected by the transform. The HUD fix still needs a console run using
+the executable that contains it.
 
 ## 3. Controller prompts
 

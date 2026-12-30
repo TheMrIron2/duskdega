@@ -4,7 +4,6 @@
 #include <dolphin/thp.h>
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -18,8 +17,6 @@ struct Timing {
 
 std::array<Timing, static_cast<unsigned>(ps3::thp::Step::Count)> timings;
 std::mutex timingsMutex;
-std::atomic<ps3::thp::Mode> selectedMode{ps3::thp::Mode::PPU};
-ps3::thp::Mode movieMode;
 // Persist after a timeout so a late DMA cannot write into freed movie buffers or a recycled thread stack.
 constexpr unsigned MaxLuma = THP_SPU_WIDTH_MAX * THP_SPU_HEIGHT_MAX;
 struct DecodeSlot {
@@ -48,8 +45,7 @@ void sample(Step step, std::uint64_t elapsed) {
 
 void begin() {
     lastPicture = -1;
-    movieMode = mode();
-    std::printf("THP: movie decoder requested %d SPE workers\n", static_cast<int>(movieMode));
+    std::printf("THP: movie decoder requested %zu SPE workers\n", slots.size());
 }
 
 void picture(int frame) {
@@ -67,24 +63,12 @@ void starved() {
     ++empty;
 }
 
-Mode mode() {
-    return selectedMode.load(std::memory_order_relaxed);
-}
-
-void setMode(Mode mode) {
-    selectedMode.store(mode, std::memory_order_relaxed);
-}
-
-bool parallel() {
-    return movieMode == Mode::Dual;
-}
-
 int start(const void* input, unsigned size, unsigned width, unsigned height) {
     if (size == 0 || size > THP_SPU_INPUT_MAX || width > THP_SPU_WIDTH_MAX || height > THP_SPU_HEIGHT_MAX) {
         return -1;
     }
     const auto address = [](const void* p) { return static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(p)); };
-    for (int i = 0; i < static_cast<int>(movieMode); ++i) {
+    for (unsigned i = 0; i < slots.size(); ++i) {
         auto& slot = slots[i];
         if (slot.sequence || slot.failed) {
             continue;
@@ -171,10 +155,8 @@ extern "C" void ps3_thp_profile_report(unsigned window, std::uint64_t span, std:
                     "GX draw %u %.2f/%.2f\n", window, pictures * 1000.0 * ticksPerMs / span, skipped, empty,
                     read.calls, mean(read), peak(read), ppu.calls, mean(ppu), peak(ppu), spu.calls, mean(spu), peak(spu),
                     audio.calls, mean(audio), peak(audio), draw.calls, mean(draw), peak(draw));
-        if (ps3::thp::parallel()) {
-            std::printf("perf %u: THP workers (jobs, mean/max ms): matrix %u %.2f/%.2f, general %u %.2f/%.2f\n",
-                        window, first.calls, mean(first), peak(first), second.calls, mean(second), peak(second));
-        }
+        std::printf("perf %u: THP workers (jobs, mean/max ms): matrix %u %.2f/%.2f, general %u %.2f/%.2f\n",
+                    window, first.calls, mean(first), peak(first), second.calls, mean(second), peak(second));
     }
     pictures = skipped = empty = 0;
 }

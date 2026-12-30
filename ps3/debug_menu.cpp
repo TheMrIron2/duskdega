@@ -25,7 +25,6 @@
 #include "present_trace.hpp"
 #include "replay.hpp"
 #include "reference_gx.h"
-#include "thp_profile.hpp"
 #include "warp_bridge.hpp"
 #include "xmb_icon.hpp"
 
@@ -460,7 +459,6 @@ enum Row {
     RowReverb,
     RowScreenshot,
     RowPresentTrace,
-    RowMovieDecoder,
     RowCulling,
     RowRegion,
     RowMap,
@@ -474,7 +472,7 @@ enum Row {
 };
 
 constexpr const char* RowNames[] = {"Resume",      "Frame rate", "V-sync",   "Internal res", "Output res",   "FPS counter",
-                                    "HUD scale", "Reverb",     "Screenshot", "Present trace", "Movie decoder", "Tri culling", "Region", "Map", "Room",
+                                    "HUD scale", "Reverb",     "Screenshot", "Present trace", "Tri culling", "Region", "Map", "Room",
                                     "Spawn point", "Layer",      "Warp now", "Restart game", "Exit to XMB"};
 static_assert(sizeof(RowNames) / sizeof(RowNames[0]) == RowCount, "a name for each row");
 
@@ -557,11 +555,6 @@ void rowValue(int r, char* out, size_t size) {
         std::snprintf(out, size, "%s", ps3::presentTrace::active() ? "Recording" :
                       traceGpuProfile ? "Flips + GPU" : "Flips only");
         break;
-    case RowMovieDecoder: {
-        constexpr const char* names[] = {"PPU", "1 SPE", "2 SPEs"};
-        std::snprintf(out, size, "%s", names[static_cast<int>(ps3::thp::mode())]);
-        break;
-    }
     case RowCulling: std::snprintf(out, size, "%s", ps3_opt_cull == 2 ? "All cached lists" : ps3_opt_cull == 1 ? "Level only" : "Off"); break;
     case RowReverb: std::snprintf(out, size, "%s", ps3::warp::reverb() ? "On" : "Off"); break;
     case RowRegion: std::snprintf(out, size, "%s", regionName(regionIdx)); break;
@@ -617,8 +610,6 @@ void drawMenu() {
     const char* help = "X ok  O/SELECT close  L3 screenshot";
     if (row == RowPresentTrace) {
         help = ps3::presentTrace::active() ? "X stop and save" : "X start  Left/Right change mode";
-    } else if (row == RowMovieDecoder) {
-        help = "Applies to the next movie";
     } else if (row == RowHudScale) {
         help = "Hearts and rupees at 1080/1080";
     }
@@ -729,11 +720,6 @@ void change(int dir) {
         traceGpuProfile = !traceGpuProfile;
         break;
     case RowReverb: ps3::warp::setReverb(!ps3::warp::reverb()); break;
-    case RowMovieDecoder: {
-        const auto count = static_cast<int>(ps3::thp::Mode::Count);
-        ps3::thp::setMode(static_cast<ps3::thp::Mode>((static_cast<int>(ps3::thp::mode()) + dir + count) % count));
-        break;
-    }
     case RowCulling: ps3_opt_cull = (ps3_opt_cull + dir + 3) % 3; break;
     case RowRegion: regionIdx += dir; mapIdx = roomIdx = pointIdx = 0; break;
     case RowMap: mapIdx += dir; roomIdx = pointIdx = 0; break;

@@ -2796,7 +2796,7 @@ index 1437b1c..e4b1aa2 100644
          sp8 = cM3d_LenSq(param_1, &copy);
  #else
 diff --git a/src/d/actor/d_a_movie_player.cpp b/src/d/actor/d_a_movie_player.cpp
-index aabe220578..24cf469475 100644
+index aabe220578..4503497d8c 100644
 --- a/src/d/actor/d_a_movie_player.cpp
 +++ b/src/d/actor/d_a_movie_player.cpp
 @@ -22,6 +22,12 @@
@@ -2982,7 +2982,7 @@ index aabe220578..24cf469475 100644
  			}
  			textureSet->frameNumber = readBuffer->frameNumber;
  			daMP_PushDecodedTextureSet(textureSet);
-@@ -2861,11 +2913,79 @@ static void daMP_VideoDecode(daMP_THPReadBuffer* readBuffer) {
+@@ -2861,11 +2913,77 @@ static void daMP_VideoDecode(daMP_THPReadBuffer* readBuffer) {
      }
  }
  
@@ -3054,27 +3054,21 @@ index aabe220578..24cf469475 100644
  #endif
  
 +#if DUSK_PLATFORM_PS3
-+    if (ps3::thp::parallel()) {
-+        daMP_VideoDecodeParallel();
-+        return nullptr;
-+    }
-+#endif
++    daMP_VideoDecodeParallel();
++    return nullptr;
++#else
      daMP_THPReadBuffer* thpBuffer;
  #if TARGET_PC
  	while (!VideoThreadCancelled) {
-@@ -2874,6 +2994,11 @@ static void* daMP_VideoDecoder(void* param_0) {
+@@ -2912,6 +3030,7 @@ static void* daMP_VideoDecoder(void* param_0) {
+     exit:;
+     return nullptr;
  #endif
- 		if (daMP_ActivePlayer.audioExist) {
- 			for (; daMP_ActivePlayer.videoDecodeCount < 0;) {
-+#if DUSK_PLATFORM_PS3
-+                if (VideoThreadCancelled) {
-+                    goto exit;
-+                }
 +#endif
- 				thpBuffer = (daMP_THPReadBuffer*)daMP_PopReadedBuffer2();
- #if TARGET_PC
- 			    if (thpBuffer == nullptr) {
-@@ -3008,10 +3133,15 @@ void daMP_VideoDecodeThreadCancel() {
+ }
+ 
+ static void* daMP_VideoDecoderForOnMemory(void* param_0) {
+@@ -3008,10 +3127,15 @@ void daMP_VideoDecodeThreadCancel() {
      if (daMP_VideoDecodeThreadCreated) {
  #if TARGET_PC
          VideoThreadCancelled = TRUE;
@@ -3091,7 +3085,7 @@ index aabe220578..24cf469475 100644
          OSJoinThread(&daMP_VideoDecodeThread, nullptr);
  #else
          OSCancelThread(&daMP_VideoDecodeThread);
-@@ -3021,7 +3151,9 @@ void daMP_VideoDecodeThreadCancel() {
+@@ -3021,7 +3145,9 @@ void daMP_VideoDecodeThreadCancel() {
  }
  
  static BOOL daMP_AudioDecodeThreadCreated;
@@ -3102,7 +3096,7 @@ index aabe220578..24cf469475 100644
  static BOOL AudioThreadCancelled;
  #endif
  
-@@ -3032,7 +3164,7 @@ static u8 daMP_AudioDecodeThreadStack[DUSK_IF_ELSE(8, 0x64000)];
+@@ -3032,7 +3158,7 @@ static u8 daMP_AudioDecodeThreadStack[DUSK_IF_ELSE(8, 0x64000)];
  static OSMessageQueue daMP_FreeAudioBufferQueue;
  
  static void* daMP_PopFreeAudioBuffer() {
@@ -3111,7 +3105,7 @@ index aabe220578..24cf469475 100644
      OSReceiveMessage(&daMP_FreeAudioBufferQueue, &buffer, OS_MESSAGE_BLOCK);
      return buffer;
  }
-@@ -3074,9 +3206,15 @@ static void daMP_AudioDecode(daMP_THPReadBuffer* readBuffer) {
+@@ -3074,9 +3200,15 @@ static void daMP_AudioDecode(daMP_THPReadBuffer* readBuffer) {
  	for (i = 0; i < daMP_ActivePlayer.compInfo.numComponents; i++) {
  		switch (daMP_ActivePlayer.compInfo.frameComp[i]) {
  		case 1: {
@@ -3127,7 +3121,7 @@ index aabe220578..24cf469475 100644
  			audioBuf->curPtr = audioBuf->buffer;
  			daMP_PushDecodedAudioBuffer(audioBuf);
  			return;
-@@ -3537,6 +3675,9 @@ static int daMP_THPPlayerInit(s32 param_0) {
+@@ -3537,6 +3669,9 @@ static int daMP_THPPlayerInit(s32 param_0) {
      OSInitMessageQueue(&daMP_UsedTextureSetQueue, daMP_UsedTextureSetMessage, 3);
  
      if (!THPInit()) {
@@ -3137,7 +3131,7 @@ index aabe220578..24cf469475 100644
          return 0;
      }
  
-@@ -3645,10 +3786,24 @@ static BOOL daMP_THPPlayerOpen(char const* filename, BOOL onMemory) {
+@@ -3645,10 +3780,24 @@ static BOOL daMP_THPPlayerOpen(char const* filename, BOOL onMemory) {
              break;
          default:
              OSReport("Unknow frame components.\n");
@@ -3162,7 +3156,7 @@ index aabe220578..24cf469475 100644
      daMP_ActivePlayer.internalState = 0;
      daMP_ActivePlayer.state = 0;
      daMP_ActivePlayer.playFlag = 0;
-@@ -3766,6 +3921,10 @@ static void daMP_InitAllMessageQueue() {
+@@ -3766,6 +3915,10 @@ static void daMP_InitAllMessageQueue() {
  }
  
  static BOOL daMP_ProperTimingForStart() {
@@ -3173,7 +3167,7 @@ index aabe220578..24cf469475 100644
      if (daMP_ActivePlayer.videoInfo.videoType & 1) {
  		if (VIGetNextField() == 0)
  			return TRUE;
-@@ -3776,9 +3935,13 @@ static BOOL daMP_ProperTimingForStart() {
+@@ -3776,9 +3929,13 @@ static BOOL daMP_ProperTimingForStart() {
  		return TRUE;
  
  	return FALSE;
@@ -3187,7 +3181,7 @@ index aabe220578..24cf469475 100644
      if ((daMP_ActivePlayer.videoInfo.videoType & 1)) {
  		if (VIGetNextField() == 0) {
  			return TRUE;
-@@ -3788,6 +3951,7 @@ static BOOL daMP_ProperTimingForGettingNextFrame() {
+@@ -3788,6 +3945,7 @@ static BOOL daMP_ProperTimingForGettingNextFrame() {
  			return TRUE;
  		}
  	} else {
@@ -3195,7 +3189,7 @@ index aabe220578..24cf469475 100644
  #if TARGET_PC
  		const f32 fps = daMP_ActivePlayer.header.frameRate;
  		if (fps > 0.0f) {
-@@ -3818,12 +3982,52 @@ static BOOL daMP_ProperTimingForGettingNextFrame() {
+@@ -3818,12 +3976,52 @@ static BOOL daMP_ProperTimingForGettingNextFrame() {
  	return FALSE;
  }
  
@@ -3248,12 +3242,12 @@ index aabe220578..24cf469475 100644
  	decodedTexture = (THPTextureSet*)-1;
  	if (daMP_ActivePlayer.open && daMP_ActivePlayer.state == 2) {
  		if (daMP_ActivePlayer.dvdError || daMP_ActivePlayer.videoError) {
-@@ -3834,6 +4038,23 @@ static void daMP_PlayControl(u32 retraceCnt) {
+@@ -3834,6 +4032,23 @@ static void daMP_PlayControl(u32 retraceCnt) {
  
  		++daMP_ActivePlayer.retaceCount;
  
 +#if DUSK_PLATFORM_PS3
-+        if (ps3::thp::parallel() && !daMP_ActivePlayer.onMemory) {
++        if (!daMP_ActivePlayer.onMemory) {
 +            if (daMP_ActivePlayer.retaceCount == 1) {
 +                daMP_ActivePlayer.internalState = 2;
 +            }
@@ -3272,7 +3266,7 @@ index aabe220578..24cf469475 100644
  		if (daMP_ActivePlayer.retaceCount == 0) {
  			if (daMP_ProperTimingForStart()) {
  				if (daMP_ActivePlayer.audioExist) {
-@@ -3868,9 +4089,21 @@ static void daMP_PlayControl(u32 retraceCnt) {
+@@ -3868,9 +4083,21 @@ static void daMP_PlayControl(u32 retraceCnt) {
  			}
  		}
  
@@ -3294,7 +3288,7 @@ index aabe220578..24cf469475 100644
  			daMP_ActivePlayer.dispTextureSet = decodedTexture;
  		}
  
-@@ -3979,11 +4212,20 @@ static BOOL daMP_THPPlayerPrepare(s32 frame, s32 flag, s32 audioTrack) {
+@@ -3979,11 +4206,20 @@ static BOOL daMP_THPPlayerPrepare(s32 frame, s32 flag, s32 audioTrack) {
  		if (daMP_ActivePlayer.onMemory == 0)
  			daMP_ReadThreadStart();
  
@@ -3317,7 +3311,7 @@ index aabe220578..24cf469475 100644
  		daMP_ActivePlayer.dispTextureSet = (THPTextureSet*)NULL;
  		daMP_ActivePlayer.playAudioBuffer = (THPAudioBuffer*)NULL;
  		daMP_ActivePlayer.curVideoNumber = 0;
-@@ -4028,8 +4270,16 @@ static BOOL daMP_THPPlayerPlay() {
+@@ -4028,8 +4264,16 @@ static BOOL daMP_THPPlayerPlay() {
  
  static void daMP_THPPlayerStop() {
      if (daMP_ActivePlayer.open != 0 && daMP_ActivePlayer.state != 0) {
@@ -3334,7 +3328,7 @@ index aabe220578..24cf469475 100644
  
          VISetPostRetraceCallback(daMP_OldVIPostCallback);
  
-@@ -4038,12 +4288,20 @@ static void daMP_THPPlayerStop() {
+@@ -4038,12 +4282,20 @@ static void daMP_THPPlayerStop() {
              daMP_ReadThreadCancel();
          }
  
@@ -3355,7 +3349,7 @@ index aabe220578..24cf469475 100644
  
          while (daMP_PopUsedTextureSet() != NULL) {}
  
-@@ -4166,7 +4424,15 @@ static u32 daMP_DrawPosY;
+@@ -4166,7 +4418,15 @@ static u32 daMP_DrawPosY;
  static void* daMP_buffer;
  
  static BOOL daMP_ActivePlayer_Init(char const* moviePath) {
@@ -3371,7 +3365,7 @@ index aabe220578..24cf469475 100644
      
      if (!daMP_THPPlayerOpen(moviePath, 0)) {
          OSReport("Fail to open the thp file\n");
-@@ -4204,7 +4470,9 @@ static BOOL daMP_ActivePlayer_Init(char const* moviePath) {
+@@ -4204,7 +4464,9 @@ static BOOL daMP_ActivePlayer_Init(char const* moviePath) {
  
      daMP_THPPlayerSetBuffer((u8*)daMP_buffer);
  
@@ -3382,7 +3376,7 @@ index aabe220578..24cf469475 100644
          OSReport("Fail to prepare\n");
          #if DEBUG
          JUT_ASSERT(9190, FALSE);
-@@ -4213,29 +4481,45 @@ static BOOL daMP_ActivePlayer_Init(char const* moviePath) {
+@@ -4213,29 +4475,45 @@ static BOOL daMP_ActivePlayer_Init(char const* moviePath) {
          #endif
      }
  
@@ -3429,7 +3423,7 @@ index aabe220578..24cf469475 100644
      }
  }
  
-@@ -4256,6 +4540,9 @@ static void daMP_ActivePlayer_Draw() {
+@@ -4256,6 +4534,9 @@ static void daMP_ActivePlayer_Draw() {
      daMP_THPPlayerSetVolume((dusk::getSettings().audio.masterVolume / 100.0f) * 127.0f, 0);
  #endif
  
@@ -3439,7 +3433,7 @@ index aabe220578..24cf469475 100644
      int frame = daMP_THPPlayerDrawCurrentFrame(
          JUTVideo::getManager()->getRenderMode(),
          daMP_DrawPosX, daMP_DrawPosY,
-@@ -4267,8 +4554,18 @@ static void daMP_ActivePlayer_Draw() {
+@@ -4267,8 +4548,18 @@ static void daMP_ActivePlayer_Draw() {
          daMP_videoInfo.ySize);
  #endif
      daMP_THPPlayerDrawDone();
@@ -3459,7 +3453,7 @@ index aabe220578..24cf469475 100644
          dComIfGp_event_reset();
          daMP_c::daMP_c_Set_PercentMovieVolume(0.0f);
      }
-@@ -4360,6 +4657,9 @@ int daMP_c::daMP_c_Init() {
+@@ -4360,6 +4651,9 @@ int daMP_c::daMP_c_Init() {
  
      if (!daMP_ActivePlayer_Init(path)) {
          daMP_Fail_alloc = TRUE;
@@ -3469,7 +3463,7 @@ index aabe220578..24cf469475 100644
      }
  
      mpGetMovieRestFrame = daMP_Get_MovieRestFrame;
-@@ -4409,6 +4709,18 @@ int daMP_c::daMP_c_Callback_Main(daMP_c* i_this) {
+@@ -4409,6 +4703,18 @@ int daMP_c::daMP_c_Callback_Main(daMP_c* i_this) {
      mDoGph_gInf_c::resetDimming();
      #endif
  
