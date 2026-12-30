@@ -12,10 +12,14 @@ void job_get(void* ls, uint32_t ea, uint32_t size);
 void job_put(const void* ls, uint32_t ea, uint32_t size);
 // Words, at the same place within 16 bytes on both sides.
 void job_put_words(const void* ls, uint32_t ea, uint32_t count);
+// One nonblocking transfer followed later by a wait on the same tag. Tag 1 is for blocking helpers.
+void job_dma_get(void* ls, uint32_t ea, uint32_t size, uint32_t tag);
+void job_dma_record_get(uint32_t commands, uint32_t bytes);
+void job_dma_wait(uint32_t tag);
 
 // 1 when the job ran.
 int job_grass(uint32_t job_ea);
-int job_ptcl(uint32_t job_ea);
+int job_ptcl(uint32_t job_ea, int prefetch);
 int job_audio(uint32_t job_ea);
 int job_cull(uint32_t job_ea);
 int job_mtx(uint32_t job_ea);

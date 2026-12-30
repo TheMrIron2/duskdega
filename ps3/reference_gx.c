@@ -481,6 +481,7 @@ void ps3_perf_heartbeat(void)
     static uint64_t tb_ms;
     uint64_t now = ps3_prof_now(), span, d[PROF_COUNT];
     uint32_t frames, presents, i;
+    uint32_t spu_busy[SPUQ_COUNT], spu_jobs[SPUQ_COUNT], spu_errors[SPUQ_COUNT];
     GpStats gp;
     GxRsxStats rsx;
 
@@ -512,6 +513,9 @@ void ps3_perf_heartbeat(void)
     frames = ps3_prof.logic_frames - last_frames;
     presents = rsx.presents - last_rsx.presents;
     n++;
+    for (int q = 0; q < SPUQ_COUNT; ++q) {
+        ps3_spujob_stats(q, &spu_busy[q], &spu_jobs[q], &spu_errors[q]);
+    }
 
     {
         // Main thread, ms per frame (x10 for one decimal).
@@ -615,14 +619,13 @@ void ps3_perf_heartbeat(void)
         if (ps3_twin_count[0] + ps3_twin_count[1] + ps3_twin_count[2] + ps3_twin_count[3] + ps3_twin_count[4] +
             ps3_twin_count[5] + ps3_twin_count[6] != 0) {
             const uint32_t* c = ps3_twin_count;
-            uint32_t k = c[0] ? c[0] : 1, us, jobs, errs;
+            uint32_t k = c[0] ? c[0] : 1;
 
-            ps3_spujob_stats(3, &us, &jobs, &errs);
             printf("perf %u: twin frames: %u doubled; not: %u first, %u not whole, %u broken, %u no buffer, %u SPU error, "
                    "%u program lost; per frame: %u setups moved, %u with the camera, %u still, %u seeks, %u KB -> %u KB, "
                    "SPU %u us, GP waited %u us\n", n, c[0], c[1], c[2], c[3], c[4], c[5], c[6], ps3_twin_stat[0] / k,
                    ps3_twin_stat[1] / k, ps3_twin_stat[2] / k, ps3_twin_stat[3] / k, ps3_twin_stat[4] / k / 256,
-                   ps3_twin_stat[5] / k / 256, us / k, ps3_twin_stat[6] / k);
+                   ps3_twin_stat[5] / k / 256, spu_busy[SPUQ_TWIN] / k, ps3_twin_stat[6] / k);
             if (c[2] != 0) {
                 printf("perf %u: not whole: %u with too many setups, %u not the TV's shape, %u with nothing drawn, %u "
                        "without a camera\n", n, ps3_twin_part[0], ps3_twin_part[1], ps3_twin_part[2], ps3_twin_part[3]);
@@ -652,11 +655,18 @@ void ps3_perf_heartbeat(void)
         ps3_mixer_profile_report(n, tb_ms, span);
         {
             uint32_t busy_us, jobs, errors;
-            uint32_t spu_busy[SPUQ_COUNT], spu_jobs[SPUQ_COUNT], spu_errors[SPUQ_COUNT];
             uint32_t vx_busy, vx_jobs, vx_errors;
 
             for (int q = 0; q < SPUQ_COUNT; ++q) {
-                ps3_spujob_stats(q, &spu_busy[q], &spu_jobs[q], &spu_errors[q]);
+                static const char* const names[] = { "general", "audio", "cull", "twin", "matrix/movie" };
+                SpuDmaStats dma;
+
+                ps3_spujob_dma_stats(q, &dma);
+                if (dma.commands != 0) {
+                    printf("perf %u: SPE DMA %s: %u commands, %u KiB read, %u KiB written, %.1f ms waiting\n",
+                           n, names[q], dma.commands, dma.get_bytes >> 10, dma.put_bytes >> 10,
+                           (double) dma.wait_ticks / tb_ms);
+                }
             }
             vx_worker_stats(&vx_busy, &vx_jobs, &vx_errors);
             #define US_SECOND(us) ((unsigned)((us) * 1000ull * tb_ms / span))

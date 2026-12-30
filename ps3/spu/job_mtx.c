@@ -59,8 +59,8 @@ int job_mtx(uint32_t job_ea)
         for (i = 0; i < n; i++) {
             mfc_get(src[i], entries[i] & ~15u, 64, TAG, 0, 0); // it can start at any word
         }
-        mfc_write_tag_mask(1 << TAG);
-        mfc_read_tag_status_all();
+        job_dma_record_get(n, n * 64);
+        job_dma_wait(TAG);
         for (i = 0; i < n; i++) {
             vd even[3], odd[3];
             vf r[3], c[3];

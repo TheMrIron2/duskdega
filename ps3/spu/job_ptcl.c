@@ -23,6 +23,7 @@ static inline float SQRTF(float x)
 #define OUT_BYTES 8192
 // JPANode<JPABaseParticle>, words: the list's links, then the particle.
 #define NODE_BYTES 0xA0
+#define PREFETCH_TAG 3
 #define N_PREV 0
 #define N_NEXT 1
 #define N_POS 2
@@ -36,6 +37,7 @@ typedef struct { float x, y, z; } V3;
 
 static PtclJob g __attribute__((aligned(128)));
 static uint8_t node_buf[2][NODE_BYTES + 16] __attribute__((aligned(128)));
+static uint8_t neighbour_buf[NODE_BYTES + 16] __attribute__((aligned(16)));
 static uint32_t out[OUT_BYTES / 4 + 64] __attribute__((aligned(128)));
 static uint32_t head[4] __attribute__((aligned(16)));
 
@@ -58,11 +60,16 @@ static void sin_cos(uint32_t angle, float* s, float* c)
     *c = sin_step(i + 2048);
 }
 
-static const float* node_at(uint8_t* buf, uint32_t ea)
+static const float* node_at(uint8_t* buf, uint32_t ea, int prefetch)
 {
     const uint32_t off = ea & 15;
+    const uint32_t size = (NODE_BYTES + off + 15) & ~15u;
 
-    job_get(buf, ea - off, (NODE_BYTES + off + 15) & ~15u);
+    if (prefetch) {
+        job_dma_get(buf, ea - off, size, PREFETCH_TAG);
+    } else {
+        job_get(buf, ea - off, size);
+    }
     return (const float*) (buf + off);
 }
 
@@ -92,7 +99,7 @@ static V3 direction(const float* n, const uint32_t* nw)
     case 3: return v3(g.emtr_dir);
     default:
         // To the particle before it in the list, or the emitter.
-        d = nw[N_PREV] != 0 ? v3(node_at(node_buf[1], nw[N_PREV]) + N_POS) : v3(g.emtr_pos);
+        d = nw[N_PREV] != 0 ? v3(node_at(neighbour_buf, nw[N_PREV], 0) + N_POS) : v3(g.emtr_pos);
         d.x -= n[N_POS];
         d.y -= n[N_POS + 1];
         d.z -= n[N_POS + 2];
@@ -256,9 +263,11 @@ static inline uint32_t bits(float f)
     return v.u;
 }
 
-int job_ptcl(uint32_t job_ea)
+int job_ptcl(uint32_t job_ea, int prefetch)
 {
     uint32_t node_ea, left, len, out_ea, out_left, vtx = 0, first = 1, i;
+    unsigned bank = 0;
+    const float* pending = NULL;
 
     job_get(&g, job_ea, sizeof(g));
     if (g.vtx_count == 0 || g.vtx_count > 8 || (g.out_size & 15) != 0 || g.out_size < 16) {
@@ -270,12 +279,23 @@ int job_ptcl(uint32_t job_ea)
     len = 1; // words; the first is the draw's header
     out[0] = 0;
     for (left = g.count; left != 0 && node_ea != 0; left--) {
-        const float* n = node_at(node_buf[0], node_ea);
+        const float* n;
+        if (pending != NULL) {
+            job_dma_wait(PREFETCH_TAG);
+            n = pending;
+            pending = NULL;
+        } else {
+            n = node_at(node_buf[bank], node_ea, 0);
+        }
         const uint32_t* nw = (const uint32_t*) n;
         const uint32_t next = nw[g.backwards ? N_PREV : N_NEXT];
         uint32_t clr0 = 0, clr1 = 0;
         float m[3][4], t[2][3] = {{ 0.0f }};
 
+        if (prefetch && next != 0 && left > 1) {
+            bank ^= 1;
+            pending = node_at(node_buf[bank], next, 1);
+        }
         if ((nw[N_STATUS] & 8) == 0 && place(n, nw, node_ea, m)) {
             if (g.clr0) {
                 clr0 = tint(g.prm_from_ptcl ? nw[(0x8 + 0x8C) / 4] : g.prm, g.global_prm);
@@ -328,6 +348,9 @@ int job_ptcl(uint32_t job_ea)
             vtx += g.vtx_count;
             if (len * 4 >= OUT_BYTES) {
                 if (OUT_BYTES > out_left) {
+                    if (pending != NULL) {
+                        job_dma_wait(PREFETCH_TAG);
+                    }
                     return 0;
                 }
                 if (first) {

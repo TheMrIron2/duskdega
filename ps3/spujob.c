@@ -258,3 +258,32 @@ void ps3_spujob_stats(int q, uint32_t* busy_us, uint32_t* jobs, uint32_t* errors
     last_busy[q] = busy;
     last_tail[q] = tail;
 }
+
+void ps3_spujob_dma_stats(int q, SpuDmaStats* stats)
+{
+    static SpuDmaStats previous[SPUQ_COUNT];
+    const SpuDmaStats* source = &shared_q[q].dma;
+    SpuDmaStats current = {
+        __atomic_load_n(&source->commands, __ATOMIC_RELAXED),
+        __atomic_load_n(&source->get_bytes, __ATOMIC_RELAXED),
+        __atomic_load_n(&source->put_bytes, __ATOMIC_RELAXED),
+        __atomic_load_n(&source->wait_ticks, __ATOMIC_RELAXED),
+    };
+
+    *stats = (SpuDmaStats) {
+        current.commands - previous[q].commands,
+        current.get_bytes - previous[q].get_bytes,
+        current.put_bytes - previous[q].put_bytes,
+        current.wait_ticks - previous[q].wait_ticks,
+    };
+    previous[q] = current;
+}
+
+void ps3_spujob_set_option(int q, uint32_t option, int enabled)
+{
+    if (enabled) {
+        __atomic_fetch_or(&shared_q[q].options, option, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_and(&shared_q[q].options, ~option, __ATOMIC_RELEASE);
+    }
+}

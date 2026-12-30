@@ -25,6 +25,7 @@
 #include "present_trace.hpp"
 #include "replay.hpp"
 #include "reference_gx.h"
+#include "spujob.h"
 #include "warp_bridge.hpp"
 #include "xmb_icon.hpp"
 
@@ -1221,6 +1222,12 @@ bool command(const char* line) {
         }
         else if (!std::strcmp(a, "jpafast")) ps3_opt_jpafast = n1;
         else if (!std::strcmp(a, "ptclspu")) ps3_opt_ptclspu = n1;
+        else if (!std::strcmp(a, "ptclprefetch")) ps3_spujob_set_option(SPUQ_MAIN, SPU_JOB_PREFETCH_PARTICLES, n1);
+        else if (!std::strcmp(a, "spudma")) {
+            for (int q = 0; q < SPUQ_COUNT; ++q) {
+                ps3_spujob_set_option(q, SPU_JOB_TRACE_DMA, n1);
+            }
+        }
         else if (!std::strcmp(a, "ownseg")) ps3_opt_ownseg = n1;
         else if (!std::strcmp(a, "cutout")) ps3_opt_cutout = n1;
         else if (!std::strcmp(a, "longframe")) ps3_opt_longframe = n1;

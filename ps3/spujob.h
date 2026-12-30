@@ -25,17 +25,25 @@ typedef struct SpuJob {
     uint32_t a[15];
 } __attribute__((aligned(64))) SpuJob;
 
+enum { SPU_JOB_TRACE_DMA = 1, SPU_JOB_PREFETCH_PARTICLES = 2 };
+
+typedef struct SpuDmaStats {
+    uint32_t commands, get_bytes, put_bytes, wait_ticks;
+} SpuDmaStats;
+
 // The PPU writes the first 128 bytes, the SPU the second, so neither transfer overwrites the other's line.
 typedef struct SpuJobShared {
     uint32_t ring_ea;
     uint32_t head; // jobs queued
-    uint32_t ppu_pad[30];
+    uint32_t options;
+    uint32_t ppu_pad[29];
 
     uint32_t tail; // jobs finished
     uint32_t errors;
     uint32_t busy_us; // time spent in jobs
     uint32_t cull_in, cull_kept; // triangles
-    uint32_t spu_pad[27];
+    SpuDmaStats dma;
+    uint32_t spu_pad[23];
 } __attribute__((aligned(128))) SpuJobShared;
 
 // Compressed movie frame in main memory and three GX I8 planes. The decoder writes one MCU row per DMA.
@@ -200,6 +208,8 @@ int ps3_spujob_done(int q, uint32_t seq);
 // Triangles the culling read and kept since the last call.
 void ps3_spujob_cull_stats(uint32_t* in, uint32_t* kept);
 void ps3_spujob_stats(int q, uint32_t* busy_us, uint32_t* jobs, uint32_t* errors);
+void ps3_spujob_dma_stats(int q, SpuDmaStats* stats);
+void ps3_spujob_set_option(int q, uint32_t option, int enabled);
 #ifdef __cplusplus
 }
 #endif
