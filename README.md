@@ -28,6 +28,7 @@ Built on [Dusklight](https://github.com/TwilitRealm/dusklight) (the PC port of t
   keeps its own mode, and the internal resolution follows it)
 - Frame rate modes: 30, 60 and uncapped (with V-sync off, up to ~80–90 fps at 720p)
 - Internal resolution 448p / 720p / 1080p and output resolution, switchable while playing
+- Optional 2x MSAA (off by default; its cost on a real PS3 is not measured yet)
 - Rendering on the RSX: textures, TEV, bloom, screen copies, heat haze and other indirect
   effects, grass, menu map and minimap
 - Heavy work moved to the SPUs: in-between pictures, culling, grass vertex lighting, audio mixing
@@ -36,7 +37,7 @@ Built on [Dusklight](https://github.com/TwilitRealm/dusklight) (the PC port of t
   the DualShock 3; **L + R + START** opens the debug menu. Not yet tried on a real adapter
 - PlayStation or GameCube button prompts (debug menu)
 - Menu (**SELECT**) in the style of the game's Options screen, with Display and Debug pages: frame rate,
-  V-sync, internal/output resolution, FPS counter, screenshots, warp, restart, safe exit to the XMB
+  V-sync, internal/output resolution, antialiasing, FPS counter, screenshots, warp, restart, safe exit to the XMB
 - **L3** takes a screenshot (to USB `/dev_usb000/screenshots` and the game folder)
 - The package includes custom XMB artwork
 - The game exits cleanly back to the XMB

@@ -422,6 +422,7 @@ enum Row {
     RowVsync,
     RowInternal,
     RowOutput,
+    RowAntialias,
     RowFps,
     RowButtons,
     RowReverb,
@@ -447,11 +448,12 @@ struct RowText {
 };
 constexpr RowText Rows[] = {
     {"Resume", "Returns to the game."},
-    {"Display", "Frame rate, resolution and v-sync."},
+    {"Display", "Frame rate, resolution and antialiasing."},
     {"Frame rate", "60 fps draws a picture between every two of the game's."},
     {"V-sync", "Waits for the TV before each picture. Off can tear."},
     {"Internal resolution", "The size the game is drawn at. Lower is faster."},
     {"Output resolution", "The size sent to the TV."},
+    {"Antialiasing", "Smooths the edges of shapes. May cost frames at 1080p."},
     {"FPS counter", "Shows the frame rate in the corner."},
     {"Button prompts", "The buttons shown in the game."},
     {"Reverb", "The echo in caves and halls."},
@@ -472,7 +474,7 @@ constexpr RowText Rows[] = {
 static_assert(sizeof(Rows) / sizeof(Rows[0]) == RowCount, "a name for each row");
 
 constexpr Row MainRows[] = {RowResume, RowDisplay, RowButtons, RowReverb, RowScreenshot, RowDebug, RowRestart, RowExit};
-constexpr Row DisplayRows[] = {RowFrameRate, RowVsync, RowInternal, RowOutput, RowFps};
+constexpr Row DisplayRows[] = {RowFrameRate, RowVsync, RowInternal, RowOutput, RowAntialias, RowFps};
 constexpr Row DebugRows[] = {RowWarpPage, RowPresentTrace, RowCulling};
 constexpr Row WarpRows[] = {RowRegion, RowMap, RowRoom, RowPoint, RowLayer, RowWarp};
 
@@ -548,6 +550,7 @@ void rowValue(int r, char* out, size_t size) {
     case RowVsync: std::snprintf(out, size, "%s", dev_vsync() ? "On" : "Off (tearing)"); break;
     case RowInternal: std::snprintf(out, size, "%s", RenderNames[renderIndex()]); break;
     case RowOutput: std::snprintf(out, size, "%up%s", outputHeight(), outputWanted ? " ..." : ""); break;
+    case RowAntialias: std::snprintf(out, size, "%s", gx_rsx_msaa() ? "MSAA 2x" : "Off"); break;
     case RowFps: std::snprintf(out, size, "%s", showFps ? "On" : "Off"); break;
     case RowButtons: std::snprintf(out, size, "%s", ps3::buttonGlyphs::playStation() ? "PlayStation" : "GameCube"); break;
     case RowPresentTrace:
@@ -706,6 +709,7 @@ void change(int dir) {
         dev_request_output(outputWanted);
         break;
     }
+    case RowAntialias: gx_rsx_set_msaa(!gx_rsx_msaa()); break;
     case RowFps: showFps = !showFps; break;
     case RowButtons: ps3::buttonGlyphs::setPlayStation(!ps3::buttonGlyphs::playStation()); break;
     case RowPresentTrace:
@@ -980,11 +984,11 @@ extern "C" const char* ps3_menu_settings(void) {
                   ps3_opt_grass_spu ? "" : "grass on PPU, ", ps3_opt_mix_spu ? "" : "mixer on PPU, ", ps3_opt_pipeline ? "" : "RSX in step, ", ps3_opt_vtx_split ? "" : "large draws on PPU, ",
                   ps3_opt_skylast ? "" : "sky first, ", ps3_opt_scanout ? "" : "picture copied, ", ps3_opt_prepass ? "prepass, " : "", ps3_opt_cull == 2 ? "" : ps3_opt_cull ? "cull level only, " : "no culling, ",
                   gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ");
-    std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s, scene hold %s, Twin enabled %d ready %d wanted %d, v-sync %s, internal %up, output %up, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s",
+    std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s, scene hold %s, Twin enabled %d ready %d wanted %d, v-sync %s, internal %up, output %up, antialiasing %s, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s",
                   ps3::warp::currentStage(), ps3::warp::currentRoom(), opts, benchMode ? "BENCH (no limiter), " : "",
                   FrameModeNames[frameMode.load()], sceneHold.load() ? "on" : "off",
                   ps3_opt_twin != 0, ps3_twin_ready != 0, ps3_twin_wanted != 0,
-                  dev_vsync() ? "on" : "off", ps3_gx_render_height(), dev_output_height(), ps3_gx_call_lists() ? "on" : "off",
+                  dev_vsync() ? "on" : "off", ps3_gx_render_height(), dev_output_height(), gx_rsx_msaa() ? "MSAA 2x" : "off", ps3_gx_call_lists() ? "on" : "off",
                   gx_rsx_scaled_copies() ? "scaled" : "native", gx_rsx_fp_compaction() ? "on" : "off",
                   gx_rsx_efb_tiling() ? "tiled" : "linear", gx_rsx_swizzle_all() ? "swizzled" : "linear",
                   dev_zcull() ? "on" : "off", dev_tex_flush_always() ? "flush every bind" : "flush on change",
@@ -1184,6 +1188,7 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "copies")) gx_rsx_set_scaled_copies(n1);
         else if (!std::strcmp(a, "fpopt")) gx_rsx_set_fp_compaction(n1);
         else if (!std::strcmp(a, "tiling")) gx_rsx_set_efb_tiling(n1);
+        else if (!std::strcmp(a, "msaa")) gx_rsx_set_msaa(n1);
         else if (!std::strcmp(a, "swizzle")) gx_rsx_set_swizzle_all(n1);
         else if (!std::strcmp(a, "zcull")) dev_set_zcull(n1);
         else if (!std::strcmp(a, "bgbox")) ps3_opt_bgbox = n1;

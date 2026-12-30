@@ -37,6 +37,9 @@ void gx_rsx_set_fog_vertex(int on);
 // The EFB colour and depth buffers in tiled RSX memory (A/B): a change makes them again at the next present.
 void gx_rsx_set_efb_tiling(int on);
 int gx_rsx_efb_tiling(void);
+// Two samples in each pixel (2x MSAA), from the next present. Reads 0 again when there was no room.
+void gx_rsx_set_msaa(int on);
+int gx_rsx_msaa(void);
 // Single-level power-of-two textures swizzled (A/B): a change uploads every texture again.
 void gx_rsx_set_swizzle_all(int on);
 int gx_rsx_swizzle_all(void);

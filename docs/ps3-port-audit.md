@@ -420,32 +420,56 @@ emulated Skylanders portal and replaced its reports: attach, configuration,
 both pipes, the init command, input and rumble transfers worked, as did
 movement, START and the menu combination. A real adapter and a PS3 remain.
 
-## 4. Antialiasing and the cost of losing scanout
+## 4. Antialiasing
 
-Five one-thread groups cover main jobs, audio, culling, Twin and matrices
-(`ps3/spujob.h:158`, `ps3/spujob.c:59–90`). Add the separate vertex worker
-(`ps3/CMakeLists.txt:103`). All six game SPEs have assignments. Measure busy
-time and queue deadlines before sharing any. F-Zero combines audio and
-vertices, uses four MLAA workers and composites the HUD over the previous
-3D frame. Its documented 1080p figures include a 1.02 ms transfer and
-3.2–5.7 ms of parallel work. That extra frame matters for camera motion,
-target reticles and interpolated frames.
+SELECT → Display → Antialiasing switches 2× MSAA, off by default. The lab
+command is `opt msaa 1`.
 
-Prototype Off and 2× MSAA first, initially at 720p. F-Zero reports 8.2 ms
-average RSX time for 2× versus 7.4 ms for MLAA over 54,000 pictures. Those
-are F-Zero totals. Duskdega records 5.7 ms for the old pair of 1080p copies
-avoided by scanout (`ps3/rsx_backend.c:52`). A resolve must avoid reinstating
-both copies or silently losing Twin.
+**Why not MLAA.** F-Zero smooths its 3D on four SPEs from a copy in main
+memory. Duskdega does not have the room or the time for that:
 
-* Budget tiled colour and depth using the full scaled EFB, pitch and alignment.
-  At 1080p even a visible-sized extra RGBA8 + 32-bit depth sample costs
-  15.8 MiB before padding, scan buffers and intermediate surfaces.
-* Follow F-Zero's sample-aware colour reads and distinct depth handling
-  (`ps3/gx/backend.c:5396–5411`). Validate copies, shadows, bloom, depth
-  of field, heat haze, clears and screenshots in both pictures of a pair.
-* Resolve each picture directly to a free scan buffer. Check fences, Twin
-  replay addresses and fallback to single sample on allocation failure.
-  Keep AA off by default until the title and gameplay tests pass.
+* About 10 MB of main memory is free in play. One 1920×1088 picture takes
+  8.0 MB, before the edge bits and the workers' buffers.
+* Twin frames make two pictures from each of the game's. Both would need the
+  copy and the smoothing, 60 times a second, and the HUD is inside the same
+  recorded command stream.
+* F-Zero shows its 3D one picture late. Here that would put Link and the
+  target cursor out of step with the HUD.
+
+**How 2× MSAA works** (`ps3/rsx_backend.c`, `aa`):
+
+* The EFB is memory of its own, two samples side by side in each pixel:
+  20 MiB of colour and 22 MiB of depth, tiled and compressed. About 120 MB
+  of the RSX's memory was free before it. It is made once at the largest
+  size, at the first use, and stays. If there is no room, the row goes back
+  to Off.
+* Colour copies of the EFB (shadows, bloom, heat haze) read the mean of the
+  two samples with one filtered read. Depth copies read the first sample,
+  and so does the map: its picture (`GX_CTF_R8`) holds palette numbers, and
+  the mean of two numbers is a third colour.
+* The finished picture is resolved straight into the scanout buffer that is
+  shown, so scanout and Twin both stay. The Twin SPU redirects only that
+  resolve. Both pictures of a pair are drawn in the same samples, one after
+  the other.
+* The HUD is drawn with two equal samples and stays as sharp as before.
+* Edges cut out by alpha (leaves, grass, fences) are not smoothed. That
+  needs alpha to coverage.
+
+* In RPCS3 the picture looks half a pixel softer sideways, and its last
+  column is half as bright. RPCS3 filters MSAA textures half a pixel off:
+  with the read moved by -0.5, -0.25, 0 and +0.25 pixels, the undrawn next
+  column took 0, 25, 50 and 75% of the last one. With -0.5 that column was
+  whole, so both of its samples are drawn. The read stays at the pixel's
+  middle, as in F-Zero on the PS3. Look at the right edge on a console.
+
+Checked in RPCS3 with it on: Ordon, Hyrule Field, the Goron Mines, the
+Forest Temple, the Collection screen, all three internal resolutions, and
+switching while playing.
+
+**Not known yet:** the cost on a PS3. RPCS3 cannot measure it. F-Zero pays
+2.3 ms a picture at 1080p for 2×. Duskdega's heaviest 1080p scenes have
+less room than that, so expect some late pictures there. At 720p there
+should be room.
 
 ## 5. Custom package artwork
 

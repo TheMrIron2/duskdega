@@ -218,6 +218,15 @@ static DevTarget scratch_target;
 static const DevTarget* draw_target = &efb_target;
 static void* scratch_mem;
 static u32 scratch_off;
+// 2x MSAA (the menu, off by default): the EFB is memory of its own with two samples side by side in each pixel, colour
+// and depth. Every copy of it takes the mean of a pixel's colours in one filtered read (of its depths, the first), and
+// the finished picture is resolved into the scanout buffer that is shown (efb_copy); twin frames change that buffer
+// only, as both pictures of a frame are drawn in the same samples one after the other. The memory is made once, for
+// the largest EFB, at the first use, and stays: textures and copies leave more than 100 MB of the RSX's free.
+static struct { void *color, *depth; u32 color_off, depth_off, pitch; int mem; bool on; } aa;
+static volatile int aa_wanted;
+#define TILE_AA_COLOR (DEV_SCAN_BUFS + 2)
+#define TILE_AA_DEPTH (DEV_SCAN_BUFS + 3)
 volatile int ps3_scratch_ready;
 // The RSX state matches the last GX draw; a copy pass clears these.
 static bool efb_bound, textures_bound;
@@ -1995,7 +2004,7 @@ static void cloud_frame(void)
             heavy = us > 6000;
         } else {
             // The pixels the layer was laid over: how much of the sky is in view.
-            const u32 pixels = dev_stamp_pixels(CLOUD_SLOT + 2 * f + 1) - dev_stamp_pixels(CLOUD_SLOT + 2 * f);
+            const u32 pixels = (dev_stamp_pixels(CLOUD_SLOT + 2 * f + 1) - dev_stamp_pixels(CLOUD_SLOT + 2 * f)) / (aa.on ? 2 : 1);
 
             ps3_cloud_stat[0]++;
             ps3_cloud_stat[2] = pixels;
@@ -2073,8 +2082,10 @@ static bool apply_state(const GpState* s)
     scale[2] = (memo.vp_olddepth ? 1.0f : -1.0f) * u2f(x[0x1C]) / 16777215.0f;
     scale[3] = 0.0f;
     // GX samples pixels at 7/12 of a pixel, the RSX at 1/2: as Dolphin, the image moves 1/12 pixel up and left.
-    offset[0] = u2f(x[0x1D]) - (float) ox - 1.0f / 12.0f;
-    offset[1] = u2f(x[0x1E]) - (float) oy - 1.0f / 12.0f;
+    // Not with two samples: at 1080p the right one of the last column then lay outside the picture and stayed black.
+    const float shift = aa.on ? 0.0f : 1.0f / 12.0f;
+    offset[0] = u2f(x[0x1D]) - (float) ox - shift;
+    offset[1] = u2f(x[0x1E]) - (float) oy - shift;
     offset[2] = (u2f(x[0x1F]) - (memo.vp_olddepth ? u2f(x[0x1C]) : 0.0f)) / 16777215.0f;
     offset[3] = 0.0f;
     scale[0] *= efb_sx;
@@ -5442,14 +5453,27 @@ static const FpEntry* copy_program(const float colmat[28], bool depth)
 volatile int ps3_opt_copybar = 0;
 
 static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, const FpEntry* fp, bool linear,
-                      bool depth)
+                      bool depth, bool mean)
 {
     static const float clip[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
     float scale[4] = { dst->width * 0.5f, dst->height * -0.5f, 0.5f, 0.0f };
     float offset[4] = { dst->width * 0.5f, dst->height * 0.5f, 0.5f, 0.0f };
     // Native EFB pixels into the scaled surface, which is rounded up to whole pixels.
+    // Two samples are two texels side by side, a pixel's middle between them: a filtered read there is their mean.
+    // (RPCS3 blends that read half with the next pixel to the right: its last column is half dark there.)
+    // Without it (depths, and the map's colour numbers, whose mean would be another colour) the first one is read.
+    const u32 samples = depth ? efb_target.samples : draw_target->samples;
+    const float left = samples == 2 && !mean ? -0.25f : 0.0f;
     float u0 = (float) sx * efb_sx / (float) efb_w, u1 = (float) (sx + sw) * efb_sx / (float) efb_w;
     float v0 = (float) sy * efb_sy / (float) efb_h, v1 = (float) (sy + sh) * efb_sy / (float) efb_h;
+    if (samples == 2) {
+        // Whole pixels, as the scissor of the draws has them: a filtered read a part of a pixel further takes in the
+        // column beyond the picture.
+        u0 = ((float) scale_x(sx) + left) / (float) efb_w;
+        u1 = ((float) scale_x(sx + sw) + left) / (float) efb_w;
+        v0 = (float) scale_y(sy) / (float) efb_h;
+        v1 = (float) scale_y(sy + sh) / (float) efb_h;
+    }
     const float tc[4][2] = { { u0, v0 }, { u1, v0 }, { u1, v1 }, { u0, v1 } };
     CopyVertex* q;
     DevTexture t;
@@ -5489,13 +5513,13 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
     dev_cull(false, false);
     memset(&t, 0, sizeof(t));
     t.offset = depth ? efb_target.depth_offset : draw_target->color_offset;
-    t.pitch = EFB_PITCH;
-    t.width = (u16) efb_w;
+    t.pitch = depth ? efb_target.depth_pitch : draw_target->color_pitch;
+    t.width = (u16) (efb_w * (samples == 2 ? 2 : 1));
     t.height = (u16) efb_h;
     t.levels = 1;
     t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
     // Depth bytes cannot be filtered.
-    t.min_filter = t.mag_filter = linear && !depth ? DEV_FILTER_LINEAR : DEV_FILTER_NEAREST;
+    t.min_filter = t.mag_filter = (linear || (mean && samples == 2)) && !depth ? DEV_FILTER_LINEAR : DEV_FILTER_NEAREST;
     dev_texture(0, &t);
     tex_bind(0, NULL);
     use_vp(&copy_vp);
@@ -5725,7 +5749,9 @@ static bool scan_out(u32 addr, u32 w, u32 h)
     twin.next = (u32) next;
     scan_cur = (u32) next;
     efb_color = scan[next].mem;
-    efb_target.color_offset = scan[next].off;
+    if (!aa.on) {
+        efb_target.color_offset = scan[next].off;
+    }
     efb_bound = false;
     return true;
 }
@@ -5838,6 +5864,17 @@ static void efb_copy(GpState* s)
         if (((v >> 11) & 1) && sx == 0 && sy == 0 && lines == sh && scan_out(addr, scale_x(sw), scale_y(sh))) {
             x = NULL;
             scanned = true;
+            if (aa.on) {
+                static const float ident[28] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+                                                 255, 255, 255, 255, 1 / 255.0f, 1 / 255.0f, 1 / 255.0f, 1 / 255.0f };
+                const DevTarget t = { scan[twin.shown].off, tile_pitch, 0, 0, (u16) twin.w, (u16) twin.h };
+                const FpEntry* fp = copy_program(ident, false);
+
+                if (fp != NULL) {
+                    ps3_diag.gp_site = "EFB copy: resolve";
+                    copy_pass(&t, sx, sy, sw, sh, fp, true, false, true);
+                }
+            }
         } else {
             twin_stop();
             ps3_twin_ready = 0;
@@ -5855,7 +5892,7 @@ static void efb_copy(GpState* s)
             x->height = (u16) out_h;
             if (fp != NULL) {
                 ps3_diag.gp_site = "EFB copy: XFB pass";
-                copy_pass(&t, sx, sy, sw, sh, fp, out_h != scale_y(sh), false);
+                copy_pass(&t, sx, sy, sw, sh, fp, out_h != scale_y(sh), false, true);
             }
             stats.xfb_copies++;
         }
@@ -5914,7 +5951,8 @@ static void efb_copy(GpState* s)
                     DevSkip skip;
 
                     dev_skip_begin(&skip);
-                    copy_pass(&t, sx, sy, sw, sh, fp, half, depth);
+                    // GX_CTF_R8 is the map (d_map_path.cpp), read back with a palette.
+                    copy_pass(&t, sx, sy, sw, sh, fp, half, depth, !depth && (intensity || fmt != 8));
                     e->copy_cur = twin.cur;
                     e->copy_from = skip.at;
                     e->copy_to = dev_skip_end(&skip);
@@ -6067,7 +6105,6 @@ const GpBackend* gx_rsx_backend(void)
 
 bool gx_rsx_init(void)
 {
-    u32 off;
     VpSrc z;
 
     if (initialized) {
@@ -6080,7 +6117,6 @@ bool gx_rsx_init(void)
     vp_set_text(false);
     // As tall as the largest XFB copy, whose target borrows this depth buffer (alloc_efb).
     alloc_efb();
-    off = efb_target.depth_offset;
     tex_temp = memalign(128, MAX_TEX_SIZE * MAX_TEX_SIZE * 4);
     tex_swz = memalign(128, MAX_TEX_SIZE * MAX_TEX_SIZE * 4 * 4 / 3 + 64);
     if (efb_color == NULL || efb_depth == NULL || tex_temp == NULL || tex_swz == NULL) {
@@ -6097,11 +6133,6 @@ bool gx_rsx_init(void)
         dev_local_free(vc_mem);
         vc_mem = NULL;
     }
-    efb_target.color_pitch = EFB_PITCH;
-    efb_target.depth_offset = off;
-    efb_target.depth_pitch = EFB_PITCH;
-    efb_target.width = (u16) efb_w;
-    efb_target.height = (u16) efb_h;
     // The copy pass program: position and texcoord 0 as they are.
     z = vp_t(0, NULL);
     vp_init(&vp_scratch);
@@ -6287,6 +6318,64 @@ static bool tiled_buffers_ready(void)
     return true;
 }
 
+// Two samples a pixel for the EFB alloc_efb just made, when they are wanted and there is room.
+static void aa_apply(void)
+{
+    aa.on = false;
+    if (!aa_wanted) {
+        return;
+    }
+    if (aa.mem == 0) {
+        // Whole blocks of 64 lines: the RSX clears those. The depths as tall as the plain ones (gx_rsx_init).
+        const u32 lines = ((u32) (EFB_HEIGHT * MAX_EFB_SY + 0.999f) + 63) & ~63u;
+        const u32 depth_lines = ((u32) (576 * MAX_EFB_SY + 0.999f) + 63) & ~63u;
+        const u32 want = (((u32) (EFB_WIDTH * MAX_EFB_SX + 0.999f)) * 8 + 63) & ~63u;
+        u32 csize, dsize;
+
+        aa.pitch = dev_tiled_pitch(want);
+        csize = aa.pitch * lines;
+        dsize = aa.pitch * depth_lines;
+        aa.mem = -1;
+        if (aa.pitch >= want) {
+            aa.color = dev_local_alloc(TILE_ALIGN, csize, &aa.color_off);
+            aa.depth = dev_local_alloc(TILE_ALIGN, dsize, &aa.depth_off);
+        }
+        if (aa.color != NULL && aa.depth != NULL && dev_tile_multi(TILE_AA_COLOR, aa.color_off, csize, aa.pitch, false)) {
+            if (dev_tile_multi(TILE_AA_DEPTH, aa.depth_off, dsize, aa.pitch, true)) {
+                aa.mem = 1;
+            } else {
+                dev_untile(TILE_AA_COLOR);
+            }
+        }
+        if (aa.mem < 0) {
+            dev_local_free(aa.color);
+            dev_local_free(aa.depth);
+            aa.color = aa.depth = NULL;
+        }
+        ps3_log("backend: 2x MSAA: %u + %u KB, pitch %u: %s\n", csize >> 10, dsize >> 10, aa.pitch,
+                aa.mem > 0 ? "ready" : "no room, it stays off");
+    }
+    if (aa.mem < 0 || !efb_tiled) {
+        aa_wanted = 0;
+        return;
+    }
+    aa.on = true;
+    efb_target.color_offset = aa.color_off;
+    efb_target.depth_offset = aa.depth_off;
+    efb_target.color_pitch = efb_target.depth_pitch = aa.pitch;
+    efb_target.samples = 2;
+}
+
+void gx_rsx_set_msaa(int on)
+{
+    aa_wanted = on != 0;
+}
+
+int gx_rsx_msaa(void)
+{
+    return aa_wanted;
+}
+
 static bool alloc_efb(void)
 {
     u32 off;
@@ -6325,13 +6414,15 @@ static bool alloc_efb(void)
             return false;
         }
     }
-    // ZCull covers the EFB's own size (the XFB copies that borrow this depth buffer do not test depth).
-    dev_zcull_bind(off, efb_w, efb_h);
     efb_target.color_pitch = EFB_PITCH;
     efb_target.depth_offset = off;
     efb_target.depth_pitch = EFB_PITCH;
     efb_target.width = (u16) efb_w;
     efb_target.height = (u16) efb_h;
+    efb_target.samples = 1;
+    aa_apply();
+    // ZCull covers the EFB's own size (the XFB copies that borrow this depth buffer do not test depth).
+    dev_zcull_bind(efb_target.depth_offset, efb_w, efb_h, efb_target.samples);
     return true;
 }
 
@@ -6340,11 +6431,14 @@ static void apply_efb_scale(void)
     float old_sx = efb_sx, old_sy = efb_sy;
     int i;
 
-    if (!__atomic_exchange_n(&efb_req_pending, 0, __ATOMIC_ACQUIRE)) {
+    const bool samples = (aa_wanted != 0) != aa.on;
+
+    if (__atomic_exchange_n(&efb_req_pending, 0, __ATOMIC_ACQUIRE)) {
+        gx_rsx_set_efb_scale(efb_req_sx, efb_req_sy);
+    } else if (!samples) {
         return;
     }
-    gx_rsx_set_efb_scale(efb_req_sx, efb_req_sy);
-    if (efb_sx == old_sx && efb_sy == old_sy && !efb_realloc) {
+    if (efb_sx == old_sx && efb_sy == old_sy && !efb_realloc && !samples) {
         return;
     }
     efb_realloc = false;
@@ -6368,7 +6462,7 @@ static void apply_efb_scale(void)
             alloc_efb();
         }
     }
-    ps3_log("backend: EFB now %ux%u (scale %.2f x %.2f)\n", efb_w, efb_h, efb_sx, efb_sy);
+    ps3_log("backend: EFB now %ux%u (scale %.2f x %.2f), %u samples a pixel\n", efb_w, efb_h, efb_sx, efb_sy, efb_target.samples);
     if (efb_color != NULL) {
         dev_target(&efb_target);
         efb_bound = true;
@@ -6453,6 +6547,13 @@ void gx_rsx_mark(u32 mark)
         if (mark == 1 && ps3_scratch_ready) {
             scratch_target = efb_target;
             scratch_target.color_offset = scratch_off;
+            scratch_target.color_pitch = EFB_PITCH;
+            scratch_target.samples = 1;
+            if (aa.on) {
+                // The plain depth buffer, not used otherwise then: the EFB's has two samples.
+                scratch_target.depth_offset = tile_depth_off;
+                scratch_target.depth_pitch = EFB_PITCH;
+            }
             draw_target = &scratch_target;
         } else {
             dev_barrier();
@@ -6972,6 +7073,21 @@ static void pace_stamp(bool end)
     }
 }
 
+// The picture in between begins with the clear colour in its buffer. With two samples it is drawn in the EFB's own memory,
+// which the frame before left cleared, and only resolved into that buffer.
+static void twin_clear(u32 k)
+{
+    DevTarget target = efb_target;
+
+    if (aa.on) {
+        return;
+    }
+    target.color_offset = scan[k].off;
+    dev_target(&target);
+    dev_scissor(0, 0, twin.w, twin.h);
+    dev_clear(true, true, false, twin.clear, 0);
+}
+
 static void twin_frame(u32 xfb)
 {
     GxRsxScreen screen = { false, { NULL, 0, 0, 0 } };
@@ -7029,24 +7145,14 @@ static void twin_frame(u32 xfb)
         present_twin_reason = (int) why;
         twin_pace_step = dev_vsync() ? 0 : mid2 >= 0 ? 2 : 3;
         if (mid2 >= 0) {
-            DevTarget target = efb_target;
-
-            target.color_offset = scan[mid2].off;
-            dev_target(&target);
-            dev_scissor(0, 0, twin.w, twin.h);
-            dev_clear(true, true, false, twin.clear, 0);
+            twin_clear((u32) mid2);
             pace_stamp(false);
             dev_call(twin.out2_io[k]);
             pace_stamp(true);
             twin_flip((u32) mid2, &screen);
         }
         if (mid >= 0) {
-            DevTarget target = efb_target;
-
-            target.color_offset = scan[mid].off;
-            dev_target(&target);
-            dev_scissor(0, 0, twin.w, twin.h);
-            dev_clear(true, true, false, twin.clear, 0);
+            twin_clear((u32) mid);
             if (ps3_uncapped && !dev_vsync()) {
                 pace_stamp(false);
             }
@@ -7248,7 +7354,7 @@ void gx_rsx_present(u32 xfb)
     for (i = 0; i < XFBS; i++) {
         if ((xfbs[i].mem != NULL || xfbs[i].scan != 0) && xfbs[i].addr == xfb) {
             if (xfbs[i].twin) {
-                if (efb_req_pending || scaled_copies_changed || swizzle_all_changed || fp_compact_changed) {
+                if (efb_req_pending || (aa_wanted != 0) != aa.on || scaled_copies_changed || swizzle_all_changed || fp_compact_changed) {
                     twin_stop();
                     pending_changes();
                 }
