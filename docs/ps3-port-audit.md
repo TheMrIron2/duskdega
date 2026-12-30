@@ -298,6 +298,12 @@ postprocessing untouched. Preserve original sizing at 720p and with a lower
 internal resolution until a separate output-resolution UI pass exists.
 The existing 960×540 SELECT overlay already scales 2× at 1080p.
 
+SELECT → Display → HUD scale now applies 2× filtered to the gameplay HUD,
+including its counters, prompts, gauges, and minimap. Dialogs and popups
+share one transform across their window, text, icons, and choices.
+Full-screen backdrops and fades use the original projection. Console
+validation of the expanded coverage is pending.
+
 The first HUD test exposes **HUD scale** under SELECT → Display. Set both
 resolutions to 1080p and compare **Original** with **2x filtered** in the
 same gameplay scene. It uses the current orthographic bounds, snaps the

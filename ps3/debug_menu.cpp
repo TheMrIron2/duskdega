@@ -611,7 +611,7 @@ void drawMenu() {
     if (row == RowPresentTrace) {
         help = ps3::presentTrace::active() ? "X stop and save" : "X start  Left/Right change mode";
     } else if (row == RowHudScale) {
-        help = "Hearts and rupees at 1080/1080";
+        help = "HUD and dialogs at 1080/1080";
     }
     text(X + 8, Y + PH - 20, help, Dim);
 }

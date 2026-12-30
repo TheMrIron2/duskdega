@@ -1,8 +1,10 @@
 #pragma once
 
 #include <cmath>
+#include <span>
 
 class J2DPane;
+class J2DGrafContext;
 
 namespace ps3::hud {
 struct Axis {
@@ -20,25 +22,55 @@ inline Axis integerAxis(float origin, float span, float outputPixels, float anch
     return {scale, snapped - anchor * scale};
 }
 
-struct Targets {
-    J2DPane* life;
-    J2DPane* rupeesAndKeys;
+enum class Anchor { TopLeft, TopCenter, TopRight, Center, BottomLeft, BottomCenter, BottomRight };
+
+struct Group {
+    J2DPane* pane;
+    Anchor anchor;
+    bool anchorToView = false;
 };
+
+struct Transform {
+    Axis x;
+    Axis y;
+};
+
+Transform paneTransform(const J2DGrafContext& graf, const Group& group);
+
 
 bool enabled();
 void setEnabled(bool value);
 bool available();
-const Targets* current();
+std::span<const Group> current();
+const Transform* projected();
 
 class Scope {
 public:
-    Scope(J2DPane* life, J2DPane* rupeesAndKeys);
+    explicit Scope(std::span<const Group> groups);
     ~Scope();
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
 
 private:
-    Targets targets_;
-    const Targets* previous_;
+    std::span<const Group> previous_;
+};
+
+// Draw a composite widget in one coordinate space, including standalone GX sprites.
+class ProjectionScope {
+public:
+    ProjectionScope(const J2DGrafContext* graf, Anchor anchor);
+    ProjectionScope(const J2DGrafContext* graf, float x, float y);
+    ProjectionScope(const J2DGrafContext* graf, const Group& group);
+    ~ProjectionScope();
+    ProjectionScope(const ProjectionScope&) = delete;
+    ProjectionScope& operator=(const ProjectionScope&) = delete;
+
+private:
+    void apply(Transform transform);
+
+    Transform transform_;
+    float projection_[7];
+    unsigned scissor_[4];
+    bool active_ = false;
 };
 }
