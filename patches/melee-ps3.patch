@@ -1156,7 +1156,7 @@ index 605fbf2..92397e4 100644
  // NULL disables the unit.
  void dev_texture(int unit, const DevTexture* t);
  // An attribute at offset (IO, or local with DEV_LOCAL); count 0 disables it.
-@@ -150,6 +156,39 @@ void dev_set_flush_hook(void (*fn)(void));
+@@ -150,6 +156,40 @@ void dev_set_flush_hook(void (*fn)(void));
  void dev_flush(void);
  // Waits until the RSX has run everything queued so far.
  void dev_finish(void);
@@ -1177,6 +1177,7 @@ index 605fbf2..92397e4 100644
 +extern int dev_flips_ahead;
 +extern uint32_t dev_ring_total, dev_ring_used; // bytes handed out; per frame
 +bool dev_scan_register(uint32_t id, void* mem, uint32_t offset, uint32_t pitch);
++bool dev_scan_unregister(uint32_t id);
 +uint32_t dev_flips_queued(void);
 +uint32_t dev_flips_done(void);
 +void dev_only_uncovered(bool on);
@@ -1196,7 +1197,7 @@ index 605fbf2..92397e4 100644
  // The present pass's programs: position and texcoord 0 as they are, the texel as it is (the backend builds them).
  void dev_set_present_programs(const uint32_t (*vp)[4], uint32_t vp_n, uint32_t vp_inputs, uint32_t vp_outputs,
                                uint32_t fp_offset, uint32_t fp_regs, uint16_t fp_texcoords);
-@@ -159,11 +198,44 @@ typedef struct DevOverlay {
+@@ -159,11 +199,44 @@ typedef struct DevOverlay {
      const uint32_t* pixels;
      uint16_t w, h;
      uint32_t serial;
@@ -1219,7 +1220,7 @@ index 605fbf2..92397e4 100644
 +// dev_tile binds region index (0-14) over [offset, offset + size), 64 KB aligned; dev_untile frees the index.
 +uint32_t dev_tiled_pitch(uint32_t pitch);
 +bool dev_tile(uint32_t index, uint32_t offset, uint32_t size, uint32_t pitch);
-+void dev_untile(uint32_t index);
++bool dev_untile(uint32_t index);
 +// ZCull on the depth buffer at offset (w x h), used per draw while the depth test allows it (see rsxdev_cell.c).
 +bool dev_zcull_bind(uint32_t offset, uint32_t w, uint32_t h);
 +void dev_zcull_unbind(void);
@@ -1241,7 +1242,7 @@ index 605fbf2..92397e4 100644
  // fn runs on each vertical blank of the display, on a system thread. Call after dev_init.
  void dev_set_vblank(void (*fn)(void));
  // The flips, the RSX's GET and PUT and the fence labels, as text (step 3 diagnostics).
-@@ -182,4 +254,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
+@@ -182,4 +255,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
  uint32_t dev_debug_raster(void* out, uint32_t size);
  #endif
  
@@ -2282,7 +2283,7 @@ index 46d83dd..708dcd1 100644
      // Black on all buffers, buffer 0 shown.
      for (i = 0; i < FB_COUNT; i++) {
          set_surface(GCM_SURFACE_X8R8G8B8, disp_off[i], disp_pitch, disp_depth_off, disp_pitch, disp_w, disp_h);
-@@ -624,6 +1319,121 @@ static bool init_display(void)
+@@ -624,6 +1319,126 @@ static bool init_display(void)
      return true;
  }
  
@@ -2319,9 +2320,14 @@ index 46d83dd..708dcd1 100644
 +    return r == 0;
 +}
 +
-+void dev_untile(uint32_t index)
++bool dev_untile(uint32_t index)
 +{
-+    gcmUnbindTile((u8) index);
++    s32 r = gcmUnbindTile((u8) index);
++
++    if (r != 0) {
++        ps3_log("rsxdev: could not unbind tile %u (%d)\n", index, r);
++    }
++    return r == 0;
 +}
 +
 +bool dev_output_available(uint32_t height)
@@ -2404,7 +2410,7 @@ index 46d83dd..708dcd1 100644
  bool dev_init(void)
  {
      host = memalign(1 << 20, HOST_SIZE);
-@@ -687,7 +1497,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
+@@ -687,7 +1502,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
  }
  
  // Two copies in local memory, used in turn: the RSX may still read the one the last present drew.
@@ -2414,7 +2420,7 @@ index 46d83dd..708dcd1 100644
  static void* overlay_mem[2];
  static u32 overlay_off[2], overlay_serial;
  static int overlay_cur;
-@@ -704,7 +1515,7 @@ static void present_overlay(const DevOverlay* o)
+@@ -704,7 +1520,7 @@ static void present_overlay(const DevOverlay* o)
          return;
      }
      size = (u32) o->w * o->h * 4;
@@ -2423,7 +2429,7 @@ index 46d83dd..708dcd1 100644
          return;
      }
      if (overlay_mem[0] == NULL) {
-@@ -728,16 +1539,206 @@ static void present_overlay(const DevOverlay* o)
+@@ -728,16 +1544,223 @@ static void present_overlay(const DevOverlay* o)
      t.height = o->h;
      t.levels = 1;
      t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
@@ -2588,15 +2594,32 @@ index 46d83dd..708dcd1 100644
 +
 +bool dev_scan_register(u32 id, void* mem, u32 offset, u32 pitch)
 +{
++    if (pitch != disp_pitch ||
++        (FB_COUNT + id < 8 && gcmSetDisplayBuffer(scan_id(id), offset, pitch, disp_w, disp_h) != 0)) {
++        return false;
++    }
 +    scan_buf[id].mem = mem;
 +    scan_buf[id].off = offset;
 +    scan_buf[id].pitch = pitch;
-+    if (pitch != disp_pitch) {
-+        return false;
-+    }
 +    scan_w = disp_w;
 +    scan_h = disp_h;
-+    return FB_COUNT + id >= 8 || gcmSetDisplayBuffer(scan_id(id), offset, pitch, disp_w, disp_h) == 0;
++    return true;
++}
++
++// Only used to roll back initial registration, before any direct flip has used the ID.
++bool dev_scan_unregister(u32 id)
++{
++    scan_w = scan_h = 0;
++    if (FB_COUNT + id < 8) {
++        s32 r = gcmSetDisplayBuffer(scan_id(id), disp_off[0], disp_pitch, disp_w, disp_h);
++
++        if (r != 0) {
++            ps3_log("rsxdev: could not reset scanout ID %u (%d)\n", id, r);
++            return false;
++        }
++    }
++    memset(&scan_buf[id], 0, sizeof(scan_buf[id]));
++    return true;
 +}
 +
 +u32 dev_flips_queued(void)
@@ -2631,7 +2654,7 @@ index 46d83dd..708dcd1 100644
      float tv_aspect = disp_aspect == VIDEO_ASPECT_16_9 ? 16.0f / 9.0f : 4.0f / 3.0f;
      float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      // A picture wider than the TV keeps the full width and loses height.
-@@ -751,20 +1752,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -751,20 +1774,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      uint64_t t0;
      int i;
  
@@ -2694,7 +2717,7 @@ index 46d83dd..708dcd1 100644
      dev_depth(false, GCM_NEVER + 7, false);
      dev_blend(false, GCM_ONE, GCM_ZERO, GCM_FUNC_ADD);
      dev_alpha_test(false, 0, 0);
-@@ -783,13 +1817,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -783,13 +1839,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      }
      dev_vertex_program((const u32(*)[4]) present_vp, present_vp_n, DEV_VP_SLOTS, present_vp_in, present_vp_out,
                         1);
@@ -2737,7 +2760,7 @@ index 46d83dd..708dcd1 100644
      // The flip runs gcm's state reset.
      attr_valid = false;
      flush();
-@@ -803,7 +1863,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -803,7 +1885,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
          dev_debug_dump("display", flips_queued, disp_mem[b], disp_pitch, disp_w, disp_h);
      }
  #endif

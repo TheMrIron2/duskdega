@@ -174,6 +174,7 @@ typedef struct TexEntry {
     u32 stamp;
     void* mem;
     u32 offset, pitch;
+    u32 local_bytes;
     // The RSX texture's size when it differs from the GX one (0: the same): EFB copies are kept at the internal
     // resolution, so a frame drawn back from a copy (bloom's saved quarter, depth of field) stays sharp.
     u32 tex_w, tex_h;
@@ -291,6 +292,7 @@ static struct {
 } layout_attribs[LAYOUTS];
 
 static TexEntry tex_cache[TEX_CACHE];
+static u32 tex_local_bytes[2], tex_local_peak[2], tex_alloc_retries, tex_alloc_failures;
 // The cache entries by address: the first entry of each chain, -1 when none.
 static s16 tex_bucket[TEX_BUCKETS];
 // Per GX map: the registers of the last lookup and its entry, kept while no TLUT load or memory write comes.
@@ -2424,6 +2426,7 @@ static void tex_free(TexEntry* e)
         ps3_log("backend: texture entry %d (addr %08x, efb %d) was not in its chain\n", idx, e->addr, e->efb);
     }
     dev_local_free(e->mem);
+    tex_local_bytes[e->efb] -= e->local_bytes;
     e->used = false;
 }
 
@@ -2494,15 +2497,26 @@ static void free_textures(bool keep_efb)
     tex_forget();
 }
 
-static void* tex_alloc(u32 size, u32* offset)
+static bool tex_alloc(TexEntry* e, u32 size)
 {
-    void* mem = dev_local_alloc(128, size, offset);
+    const unsigned pool = e->efb;
 
-    if (mem == NULL) {
+    e->mem = dev_local_alloc(128, size, &e->offset);
+    if (e->mem == NULL) {
+        tex_alloc_retries++;
         free_textures(true);
-        mem = dev_local_alloc(128, size, offset);
+        e->mem = dev_local_alloc(128, size, &e->offset);
     }
-    return mem;
+    if (e->mem == NULL) {
+        tex_alloc_failures++;
+        return false;
+    }
+    e->local_bytes = size;
+    tex_local_bytes[pool] += size;
+    if (tex_local_peak[pool] < tex_local_bytes[pool]) {
+        tex_local_peak[pool] = tex_local_bytes[pool];
+    }
+    return true;
 }
 
 // A free entry, not linked; the least recently bound one goes when none is free.
@@ -2805,8 +2819,7 @@ static bool tex_upload(TexEntry* e, const u8* src, const u8* tlut, u32 tlut_entr
     if (size != 0) {
         e->pitch = 0;
         e->kind = DEV_TEX_DXT1;
-        e->mem = tex_alloc(size, &e->offset);
-        if (e->mem == NULL) {
+        if (!tex_alloc(e, size)) {
             return false;
         }
         dev_write_local(e->mem, tex_temp, size);
@@ -2868,8 +2881,7 @@ static bool tex_upload(TexEntry* e, const u8* src, const u8* tlut, u32 tlut_entr
         size = kind == DEV_TEX_ARGB8 ? dst * 4 : kind == DEV_TEX_I8 ? (dst + 3) & ~3u : (dst * 2 + 3) & ~3u;
         e->kind = (u8) kind;
         e->pitch = 0;
-        e->mem = tex_alloc(size, &e->offset);
-        if (e->mem == NULL) {
+        if (!tex_alloc(e, size)) {
             return false;
         }
         dev_write_local(e->mem, tex_swz, size);
@@ -2877,8 +2889,7 @@ static bool tex_upload(TexEntry* e, const u8* src, const u8* tlut, u32 tlut_entr
         // Linear textures keep a 64-byte aligned pitch.
         e->pitch = (w * 4 + 63) & ~63u;
         tex_decode(tex_temp, e->pitch, src, e->fmt, w, h, tlut, e->tlut_fmt, tlut_entries);
-        e->mem = tex_alloc(e->pitch * h, &e->offset);
-        if (e->mem == NULL) {
+        if (!tex_alloc(e, e->pitch * h)) {
             return false;
         }
         dev_write_local(e->mem, tex_temp, e->pitch * h);
@@ -3022,8 +3033,7 @@ static TexEntry* efb_ci_texture(const GpState* s, TexEntry* efb, u32 fmt, const 
         out->tex_h = h;
         out->levels = 1;
         out->pitch = (w * 4 + 63) & ~63u;
-        out->mem = tex_alloc(out->pitch * h, &out->offset);
-        if (out->mem == NULL) {
+        if (!tex_alloc(out, out->pitch * h)) {
             return NULL;
         }
         out->used = true;
@@ -4509,7 +4519,7 @@ volatile int ps3_opt_cull = 2; // 0 off, 1 the solid level only, 2 every cached 
 #define CULL_ARENA (5u << 20)
 #define CULL_MIN_IDX 150
 static u8* cull_arena;
-static u32 cull_at, cull_gen = 1, cull_seq, cull_rebuilt_frame, cull_rebuilt;
+static u32 cull_at, cull_peak, cull_gen = 1, cull_seq, cull_rebuilt_frame, cull_rebuilt;
 u32 ps3_cull_draws, ps3_cull_resets;
 u32 ps3_cull_waits;
 uint64_t ps3_cull_wait_ticks;
@@ -4575,6 +4585,9 @@ static void cull_keep(VcEntry* e, const VtxLayout* l, u32 idx_at)
     memcpy((void*) (uintptr_t) e->cull_idx, vc_stage + idx_at, e->nidx * 2);
     e->cull_gen = cull_gen;
     cull_at += size;
+    if (cull_peak < cull_at) {
+        cull_peak = cull_at;
+    }
 }
 
 // The index list for this draw of e, culled: its ring offset, or 0 to draw the whole list. The constants of the draw
@@ -5580,7 +5593,7 @@ static void cloud_over(void)
 // The other scanout buffers, at the first frame that can use them.
 static bool scan_make(void)
 {
-    u32 k;
+    u32 k, bound = 1, registered = 0;
 
     if (scan_ready != 0) {
         return scan_ready > 0;
@@ -5592,18 +5605,22 @@ static bool scan_make(void)
     scan[0].off = tile_color_off;
     for (k = 1; k < DEV_SCAN_BUFS; k++) {
         scan[k].mem = dev_local_alloc(TILE_ALIGN, tile_color_size, &scan[k].off);
-        if (scan[k].mem == NULL || !dev_tile(k + 1, scan[k].off, tile_color_size, tile_pitch)) {
+        if (scan[k].mem == NULL) {
             ps3_log("backend: no scanout buffers: the picture is copied to the display\n");
-            scan_ready = -1;
-            return false;
+            goto fail;
         }
+        if (!dev_tile(k + 1, scan[k].off, tile_color_size, tile_pitch)) {
+            dev_local_free(scan[k].mem);
+            goto fail;
+        }
+        bound++;
     }
     for (k = 0; k < DEV_SCAN_BUFS; k++) {
         if (!dev_scan_register(k, scan[k].mem, scan[k].off, tile_pitch)) {
             ps3_log("backend: the display does not take scanout buffer %u\n", k);
-            scan_ready = -1;
-            return false;
+            goto fail;
         }
+        registered++;
     }
     scan_cur = 0;
     scan_ready = 1;
@@ -5612,11 +5629,30 @@ static bool scan_make(void)
 
         scratch_mem = dev_local_alloc(TILE_ALIGN, size, &scratch_off);
         ps3_scratch_ready = scratch_mem != NULL && dev_tile(DEV_SCAN_BUFS + 1, scratch_off, size, tile_pitch);
+        if (!ps3_scratch_ready) {
+            dev_local_free(scratch_mem);
+            scratch_mem = NULL;
+        }
         ps3_log("backend: scratch picture %s\n", ps3_scratch_ready ? "ready" : "not available");
     }
     ps3_log("backend: %u scanout buffers of %u KB, pitch %u: frames are shown without a copy\n", DEV_SCAN_BUFS,
             tile_color_size >> 10, tile_pitch);
     return true;
+
+fail:
+    // No direct flips have been queued yet. Restore display IDs before releasing their buffers.
+    while (bound > 1) {
+        k = --bound;
+        if ((k >= registered || dev_scan_unregister(k)) && dev_untile(k + 1)) {
+            dev_local_free(scan[k].mem);
+        }
+    }
+    if (registered != 0) {
+        dev_scan_unregister(0);
+    }
+    memset(scan, 0, sizeof(scan));
+    scan_ready = -1;
+    return false;
 }
 
 // A buffer neither drawn, waiting to be shown nor on the screen; -1 when none comes free.
@@ -5850,10 +5886,9 @@ static void efb_copy(GpState* s)
                 e = tex_slot();
                 memset(e, 0, sizeof(*e));
                 e->pitch = (tw * 4 + 63) & ~63u;
-                e->mem = tex_alloc(e->pitch * th, &e->offset);
-                if (e->mem != NULL) {
+                e->efb = true;
+                if (tex_alloc(e, e->pitch * th)) {
                     e->used = true;
-                    e->efb = true;
                     e->addr = addr;
                     e->width = dw;
                     e->height = dh;
@@ -6056,7 +6091,7 @@ bool gx_rsx_init(void)
     // Without its memory the display list cache stays off: lists run as commands.
     vc_reset();
     vc_mem = dev_local_alloc(128, VC_HEAP, &vc_mem_off);
-    vc_stage = memalign(128, VC_STAGE);
+    vc_stage = vc_mem != NULL ? memalign(128, VC_STAGE) : NULL;
     if (vc_mem == NULL || vc_stage == NULL) {
         OSReport("GX RSX: no memory for the display list cache\n");
         dev_local_free(vc_mem);
@@ -6461,10 +6496,14 @@ static bool twin_alloc(void)
         return twin.mem > 0;
     }
     twin.mem = -1;
-    p = dev_stream_alloc(2 * TWIN_STREAMS * TWIN_STREAM_BYTES, &io);
-    q = p != NULL ? memalign(128, TWIN_STREAMS * (TWIN_MAX_RECS * 8 + 128 + TWIN_MAX_RECS * 4 + 128 + TWIN_LOG_BYTES + TWIN_CKPT_BYTES)) : NULL;
+    q = memalign(128, TWIN_STREAMS * (TWIN_MAX_RECS * 8 + 128 + TWIN_MAX_RECS * 4 + 128 + TWIN_LOG_BYTES + TWIN_CKPT_BYTES));
     if (q == NULL) {
-        ps3_log("backend: no memory for the twin frames\n");
+        ps3_log("backend: no memory for the twin frame history\n");
+        return false;
+    }
+    p = dev_stream_alloc(2 * TWIN_STREAMS * TWIN_STREAM_BYTES, &io);
+    if (p == NULL) {
+        free(q);
         return false;
     }
     for (i = 0; i < 2 * TWIN_STREAMS; i++) {
@@ -7138,6 +7177,16 @@ static void twin_mark_forget(void)
 
 static void after_present(void)
 {
+    static unsigned samples;
+
+    if (++samples == 600) {
+        ps3_log("backend: local texture KiB live/peak %u/%u, EFB copies %u/%u; texture retries %u, failures %u, waits %u total\n",
+                tex_local_bytes[0] >> 10, tex_local_peak[0] >> 10, tex_local_bytes[1] >> 10, tex_local_peak[1] >> 10,
+                tex_alloc_retries, tex_alloc_failures, ps3_prof.tex_waits);
+        ps3_log("backend: cull arena KiB used/peak %u/%u, restarts %u total\n",
+                cull_at >> 10, cull_peak >> 10, ps3_cull_resets);
+        samples = 0;
+    }
     // The present pass leaves its own state, and the console's flip runs gcm's state reset (all texture units
     // off). The present can come mid-frame, so every binding goes; A/B: the old way, which drew those black.
     efb_bound = false;

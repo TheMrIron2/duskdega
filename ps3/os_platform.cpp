@@ -85,8 +85,13 @@ extern "C" void ps3_report_memory_free(unsigned n) {
     // Every 20 s: a leak or a heap that keeps growing shows as this number falling.
     if (n % 10 == 0) {
         sys_memory_info_t info{};
-        sys_memory_get_user_memory_size(&info);
-        std::printf("perf %u: memory: %u KB of user memory free\n", n, info.available_user_memory >> 10);
+        const s32 result = sys_memory_get_user_memory_size(&info);
+        const auto heap = mallinfo();
+        if (result == 0) {
+            std::printf("perf %u: memory: %u KB of user memory free\n", n, info.available_user_memory >> 10);
+        }
+        std::printf("perf %u: runtime heap: %zu KiB free of %zu KiB\n", n,
+                    static_cast<size_t>(heap.fordblks) >> 10, static_cast<size_t>(heap.arena) >> 10);
     }
 }
 
