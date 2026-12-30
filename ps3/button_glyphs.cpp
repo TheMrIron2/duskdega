@@ -3,11 +3,13 @@
 #include "global.h"
 
 #include "JSystem/J2DGraph/J2DPicture.h"
+#include "JSystem/JKernel/JKRHeap.h"
 #include "JSystem/JUtility/JUTTexture.h"
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
+#include <unordered_map>
 #include <vector>
 
 extern "C" unsigned char ps3_button_glyph_data[];
@@ -72,6 +74,34 @@ ResTIMG* clear() {
 
 ResTIMG* glyphTexture(Glyph glyph) {
     return reinterpret_cast<ResTIMG*>(ps3_button_glyph_data + static_cast<std::size_t>(glyph) * GlyphBytes);
+}
+
+bool isGlyph(const ResTIMG* texture) {
+    const auto* data = reinterpret_cast<const unsigned char*>(texture);
+    return data >= ps3_button_glyph_data && data < ps3_button_glyph_data + 11 * GlyphBytes;
+}
+
+// The PlayStation texture for a stock name, or null. A coloured button base becomes clear.
+ResTIMG* replacement(const char* textureName) {
+    for (const auto& entry : Replacements) {
+        if (std::strcmp(textureName, entry.name) == 0) {
+            return glyphTexture(entry.glyph);
+        }
+    }
+    for (const char* base : Bases) {
+        if (std::strcmp(textureName, base) == 0) {
+            return clear();
+        }
+    }
+    return nullptr;
+}
+
+bool playStationStyle = true;
+
+// By address of the stock texture. An archive's memory can be used again, so each load brings its entry up to date.
+std::unordered_map<const ResTIMG*, ResTIMG*>& replacements() {
+    static std::unordered_map<const ResTIMG*, ResTIMG*> map;
+    return map;
 }
 
 constexpr float LargestSize = 34.0f; // the stock A button
@@ -142,7 +172,7 @@ void arrangeSiblings(J2DPane* parent) {
     // where the first and largest of the stock layers is kept.
     for (const bool withBase : {true, false}) {
         for (auto& glyph : pictures) {
-            if (glyph.done || !ps3::buttonGlyphs::isGlyph(glyph.texture())) {
+            if (glyph.done || !isGlyph(glyph.texture())) {
                 continue;
             }
             const float x = (glyph.rect.x0 + glyph.rect.x1) * 0.5f, y = (glyph.rect.y0 + glyph.rect.y1) * 0.5f;
@@ -159,7 +189,7 @@ void arrangeSiblings(J2DPane* parent) {
             const Rect area = base ? base->rect : glyph.rect;
             for (auto& other : pictures) {
                 if (&other != &glyph && !other.done && area.contains(other.rect, ShineMargin) &&
-                    (base || ps3::buttonGlyphs::isGlyph(other.texture()))) {
+                    (base || isGlyph(other.texture()))) {
                     hide(other);
                 }
             }
@@ -171,7 +201,7 @@ void arrangeSiblings(J2DPane* parent) {
 bool containsGlyphs(J2DPane* parent) {
     for (auto* child = parent->getFirstChildPane(); child; child = child->getNextChildPane()) {
         const auto* picture = asPicture(child);
-        if (picture && ps3::buttonGlyphs::isGlyph(picture->getTexture(0)->getTexInfo())) {
+        if (picture && isGlyph(picture->getTexture(0)->getTexInfo())) {
             return true;
         }
     }
@@ -186,30 +216,136 @@ void arrangeTree(J2DPane* parent) {
         arrangeTree(child);
     }
 }
-}
 
-ResTIMG* ps3::buttonGlyphs::replace(const char* textureName, ResTIMG* original) {
-    if (original) {
-        for (const auto& entry : Replacements) {
-            if (std::strcmp(textureName, entry.name) == 0) {
-                return glyphTexture(entry.glyph);
+constexpr u8 MaxTextures = 4;
+
+// What a style decides about a picture.
+struct Look {
+    const ResTIMG* textures[MaxTextures]{};
+    JGeometry::TBox2<f32> bounds;
+    float x, y, rotation, rotationX, rotationY;
+    u8 basePosition;
+    u32 black, white, corners[4];
+
+    explicit Look(J2DPicture& pane)
+        : bounds(pane.mBounds), x(pane.mTranslateX), y(pane.mTranslateY), rotation(pane.mRotateZ),
+          rotationX(pane.mRotateOffsetX), rotationY(pane.mRotateOffsetY), basePosition(pane.mBasePosition),
+          black(pane.getBlack()), white(pane.getWhite()) {
+        for (u8 i = 0; i < std::min(pane.getTextureCount(), MaxTextures); ++i) {
+            if (const auto* texture = pane.getTexture(i)) {
+                textures[i] = texture->getTexInfo();
             }
         }
-        for (const char* base : Bases) {
-            if (std::strcmp(textureName, base) == 0) {
-                return clear();
-            }
+        for (int i = 0; i < 4; ++i) {
+            corners[i] = pane.corner(i);
         }
     }
-    return original;
+
+    bool sameTextures(const Look& other) const {
+        return std::equal(textures, textures + MaxTextures, other.textures);
+    }
+    bool sameShape(const Look& other) const {
+        return std::memcmp(&bounds, &other.bounds, sizeof(bounds)) == 0 && x == other.x && y == other.y &&
+               rotation == other.rotation && rotationX == other.rotationX && rotationY == other.rotationY &&
+               basePosition == other.basePosition;
+    }
+    bool sameColours(const Look& other) const {
+        return black == other.black && white == other.white && std::equal(corners, corners + 4, other.corners);
+    }
+};
+
+void apply(J2DPicture& pane, const Look& from, const Look& to) {
+    for (u8 i = 0; i < MaxTextures; ++i) {
+        if (to.textures[i] && to.textures[i] != from.textures[i]) {
+            pane.changeTexture(to.textures[i], i);
+        }
+    }
+    if (!to.sameShape(from)) {
+        pane.mBounds = to.bounds;
+        // The game may have moved the picture since.
+        pane.mTranslateX += to.x - from.x;
+        pane.mTranslateY += to.y - from.y;
+        pane.mBasePosition = to.basePosition;
+        pane.mRotateOffsetX = to.rotationX;
+        pane.mRotateOffsetY = to.rotationY;
+        pane.rotate(to.rotation);
+    }
+    if (!to.sameColours(from)) {
+        pane.setBlackWhite(JUtility::TColor(to.black), JUtility::TColor(to.white));
+        pane.setCornerColor(JUtility::TColor(to.corners[0]), JUtility::TColor(to.corners[1]),
+                            JUtility::TColor(to.corners[2]), JUtility::TColor(to.corners[3]));
+    }
 }
 
-bool ps3::buttonGlyphs::isGlyph(const ResTIMG* texture) {
-    const auto* data = reinterpret_cast<const unsigned char*>(texture);
-    return data >= ps3_button_glyph_data && data < ps3_button_glyph_data + 11 * GlyphBytes;
+struct Loaded {
+    J2DPicture* pane;
+    Look stock;
+};
+
+void collect(J2DPane* parent, std::vector<Loaded>& pictures) {
+    for (auto* child = parent->getFirstChildPane(); child; child = child->getNextChildPane()) {
+        if (auto* picture = asPicture(child)) {
+            pictures.push_back({picture, Look(*picture)});
+        }
+        collect(child, pictures);
+    }
+}
+
+bool replaceTextures(const Loaded& picture) {
+    bool any = false;
+    for (u8 i = 0; i < MaxTextures; ++i) {
+        const auto found = replacements().find(picture.stock.textures[i]);
+        if (found != replacements().end()) {
+            picture.pane->changeTexture(found->second, i);
+            any = true;
+        }
+    }
+    return any;
+}
+}
+
+struct ps3::buttonGlyphs::Looks {
+    Look stock, playStation;
+    bool showsPlayStation = true;
+};
+
+namespace {
+// The picture shows its PlayStation look now. In the layout's own heap, which may go without destructors.
+void remember(J2DPicture* pane, const Look& stock) {
+    const Look now(*pane);
+    if (!now.sameTextures(stock) || !now.sameShape(stock) || !now.sameColours(stock)) {
+        pane->mButtonLooks = JKR_NEW ps3::buttonGlyphs::Looks{stock, now};
+        ps3::buttonGlyphs::refresh(pane);
+    }
+}
+}
+
+bool ps3::buttonGlyphs::playStation() {
+    return playStationStyle;
+}
+
+void ps3::buttonGlyphs::setPlayStation(bool on) {
+    playStationStyle = on;
+}
+
+void ps3::buttonGlyphs::loaded(const char* textureName, const ResTIMG* texture) {
+    if (auto* glyph = replacement(textureName)) {
+        replacements()[texture] = glyph;
+    } else {
+        replacements().erase(texture);
+    }
 }
 
 void ps3::buttonGlyphs::arrange(J2DPane* screen) {
+    std::vector<Loaded> pictures;
+    collect(screen, pictures);
+    bool any = false;
+    for (const auto& picture : pictures) {
+        any |= replaceTextures(picture);
+    }
+    if (!any) {
+        return;
+    }
     // The letters' L is two lines on the mirrored R base, not a texture of its own.
     if (auto* left = screen->search(MULTI_CHAR('g_lbtn'))) {
         if (auto* picture = asPicture(left)) {
@@ -224,4 +360,38 @@ void ps3::buttonGlyphs::arrange(J2DPane* screen) {
         }
     }
     arrangeTree(screen);
+    for (const auto& picture : pictures) {
+        remember(picture.pane, picture.stock);
+    }
+}
+
+void ps3::buttonGlyphs::adopt(J2DPicture* icon, const char* textureName) {
+    if (auto* glyph = replacement(textureName)) {
+        const Look stock(*icon);
+        icon->changeTexture(glyph, 0);
+        icon->setBlackWhite(JUtility::TColor(0, 0, 0, 0), JUtility::TColor(255, 255, 255, 255));
+        remember(icon, stock);
+    }
+}
+
+void ps3::buttonGlyphs::refresh(J2DPicture* icon) {
+    auto* looks = icon->mButtonLooks;
+    if (looks && looks->showsPlayStation != playStationStyle) {
+        looks->showsPlayStation = playStationStyle;
+        apply(*icon, playStationStyle ? looks->stock : looks->playStation,
+              playStationStyle ? looks->playStation : looks->stock);
+    }
+}
+
+void ps3::buttonGlyphs::refresh(J2DPane* screen) {
+    for (auto* child = screen->getFirstChildPane(); child; child = child->getNextChildPane()) {
+        if (child->getTypeID() == 18) {
+            refresh(static_cast<J2DPicture*>(child));
+        }
+        refresh(child);
+    }
+}
+
+void ps3::buttonGlyphs::release(Looks* looks) {
+    JKR_DELETE(looks);
 }

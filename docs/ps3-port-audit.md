@@ -347,15 +347,20 @@ are game-specific. Duskdega's mapping in `ps3/pad.cpp` gives the following.
 | Start | Start |
 
 The PS3 build embeds mipmapped Kenney artwork as BTI textures. The
-J2D resource resolver substitutes the letters in HUD and menu layouts, and
-the dialogue renderer uses the same lookup for inline icons. The stock
+J2D resource resolver notes which stock textures are button art, and the
+dialogue renderer uses the same names for inline icons. The stock
 layouts draw a button as a tinted base, a highlight and a narrow tinted
 letter, so swapping the letter alone leaves a squashed glyph in a GameCube
-ball. The resolver therefore clears the bases, and
-`ps3::buttonGlyphs::arrange` runs once after a layout loads. It gives each
-glyph the size of its base, removes tint and rotation, and clears the
+ball. `ps3::buttonGlyphs::arrange` therefore runs once after a layout
+loads. It clears the bases, gives each glyph the size of its base, removes tint and rotation, and clears the
 highlights. The panes keep their names and parents, so the game's fades
 and movement still apply.
+
+SELECT → Display → **Buttons** switches between PlayStation (the default)
+and GameCube prompts. Each changed picture keeps both looks, and a screen
+changes over when it is next drawn, so open menus and dialogue follow at
+once. Like the other overlay settings, the choice lasts until the game
+closes. `opt psbuttons 0` does the same from PS3 Lab.
 
 `cross_key_00.bti` stays stock. It is one quarter of the D-pad, drawn four
 times mirrored; a complete D-pad there appears as four. The arrows and the
@@ -369,7 +374,7 @@ PRESS START.
 `tools/rpcs3.py` boots the package in RPCS3, connects to PS3 Lab, sends pad
 input and commands, and saves screenshots. It checked the title, memory
 card prompts, gameplay HUD, dialogue, collection, item ring and map at
-1080p. Letters, tutorial text, fishing, the Skip prompt and a console run
+1080p, and switched the last five between both styles. Letters, tutorial text, fishing, the Skip prompt and a console run
 remain.
 
 ## 4. Antialiasing and the cost of losing scanout

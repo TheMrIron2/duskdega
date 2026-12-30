@@ -1,4 +1,5 @@
 #include "debug_menu.hpp"
+#include "button_glyphs.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -455,6 +456,7 @@ enum Row {
     RowInternal,
     RowOutput,
     RowFps,
+    RowButtons,
     RowReverb,
     RowScreenshot,
     RowPresentTrace,
@@ -471,7 +473,7 @@ enum Row {
 };
 
 constexpr const char* RowNames[] = {"Resume",      "Frame rate", "V-sync",   "Internal res", "Output res",   "FPS counter",
-                                    "Reverb",     "Screenshot", "Present trace", "Tri culling", "Region", "Map", "Room",
+                                    "Buttons",    "Reverb",     "Screenshot", "Present trace", "Tri culling", "Region", "Map", "Room",
                                     "Spawn point", "Layer",      "Warp now", "Restart game", "Exit to XMB"};
 static_assert(sizeof(RowNames) / sizeof(RowNames[0]) == RowCount, "a name for each row");
 
@@ -547,6 +549,7 @@ void rowValue(int r, char* out, size_t size) {
     case RowInternal: std::snprintf(out, size, "%s", RenderNames[renderIndex()]); break;
     case RowOutput: std::snprintf(out, size, "%up%s", outputHeight(), outputWanted ? " ..." : ""); break;
     case RowFps: std::snprintf(out, size, "%s", showFps ? "On" : "Off"); break;
+    case RowButtons: std::snprintf(out, size, "%s", ps3::buttonGlyphs::playStation() ? "PlayStation" : "GameCube"); break;
     case RowPresentTrace:
         std::snprintf(out, size, "%s", ps3::presentTrace::active() ? "Recording" :
                       traceGpuProfile ? "Flips + GPU" : "Flips only");
@@ -706,6 +709,7 @@ void change(int dir) {
         break;
     }
     case RowFps: showFps = !showFps; break;
+    case RowButtons: ps3::buttonGlyphs::setPlayStation(!ps3::buttonGlyphs::playStation()); break;
     case RowPresentTrace:
         if (ps3::presentTrace::active()) {
             return;
@@ -1176,6 +1180,7 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "texflush")) dev_set_tex_flush_always(n1);
         else if (!std::strcmp(a, "reverb")) ps3::warp::setReverb(n1 != 0);
         else if (!std::strcmp(a, "counter")) showFps = n1 != 0;
+        else if (!std::strcmp(a, "psbuttons")) ps3::buttonGlyphs::setPlayStation(n1 != 0);
         else if (!std::strcmp(a, "grass")) ps3_opt_grass = n1;
         else if (!std::strcmp(a, "flower")) ps3_opt_flower = n1;
         else if (!std::strcmp(a, "minimap")) ps3_opt_minimap = n1;
