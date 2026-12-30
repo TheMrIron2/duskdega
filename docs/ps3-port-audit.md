@@ -175,8 +175,10 @@ playback logic lowered its decode count on an empty request, causing the
 producer to discard subsequent frames even as both SPEs kept up. The
 revised path selects from the decoded queue against the audio frame
 number. It discards a late picture only when a newer decoded picture is
-already available and due. Recheck the entire movie before moving on to
-the HUD audit.
+already available and due. The console cadence test decoded all 3,778
+pictures on the two SPEs, with no skipped pictures, empty requests, or
+PPU fallback in `perf 44–108`. The 62 steady windows held 29.5–30.0 new
+pictures/s and the movie returned to the title.
 
 #### Title music after Restart
 
@@ -300,6 +302,16 @@ then nearest sampling for verified 1:1 art. Keep full-screen fills and
 postprocessing untouched. Preserve original sizing at 720p and with a lower
 internal resolution until a separate output-resolution UI pass exists.
 The existing 960×540 SELECT overlay already scales 2× at 1080p.
+
+The first HUD test exposes **HUD scale** under SELECT → Display. Set both
+resolutions to 1080p and compare **Original** with **2x filtered** in the
+same gameplay scene. It uses the current orthographic bounds, snaps the
+hearts' upper-left and the rupee/key group's lower-right anchor, and
+applies the same transform to the group artwork and scissor. The keys
+share their parent with the rupees. The log prints the projection bounds
+when this draw path first runs. Capture both settings with L3 and check
+the heart rows, rupee digits and frame, and the key icon in a dungeon.
+Other resolution pairs use the original layout.
 
 ## 3. Controller prompts
 

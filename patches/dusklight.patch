@@ -352,6 +352,107 @@ index dd67ba2..8983b07 100644
          getPEBlock()->setGX();
      }
  }
+diff --git a/libs/JSystem/src/J2DGraph/J2DPane.cpp b/libs/JSystem/src/J2DGraph/J2DPane.cpp
+index 01ab0e5444..ef9cfbcc17 100644
+--- a/libs/JSystem/src/J2DGraph/J2DPane.cpp
++++ b/libs/JSystem/src/J2DGraph/J2DPane.cpp
+@@ -7,6 +7,10 @@
+ #include "JSystem/J3DGraphBase/J3DTransform.h"
+ #include "JSystem/JSupport/JSURandomInputStream.h"
+ #include "JSystem/JUtility/JUTResource.h"
++#if DUSK_PLATFORM_PS3
++#include "../../../../../ps3/hud_layout.hpp"
++#include <algorithm>
++#endif
+ #ifndef __MWERKS__
+ #include "helpers/math.h"
+ #endif
+@@ -246,6 +250,42 @@ bool J2DPane::insertChild(J2DPane* p_prev, J2DPane* p_child) {
+     return result;
+ }
+ 
++#if DUSK_PLATFORM_PS3
++static bool hudTransform(J2DPane* pane, const J2DOrthoGraph& graf, ps3::hud::Axis (&axes)[2]) {
++    const auto* groups = ps3::hud::current();
++    if (!groups) {
++        return false;
++    }
++
++    auto* root = pane;
++    while (root && root != groups->life && root != groups->rupeesAndKeys) {
++        root = root->getParentPane();
++    }
++    const auto& ortho = *graf.getOrtho();
++    if (!root || !ortho.isValid()) {
++        return false;
++    }
++
++    const bool bottomRight = root == groups->rupeesAndKeys;
++    const auto& box = root->mBounds;
++    const auto matrix = root->getGlbMtx();
++    const float origin[] = {ortho.i.x, ortho.i.y};
++    const float span[] = {ortho.f.x - ortho.i.x, ortho.f.y - ortho.i.y};
++    const float pixels[] = {1920.0f, 1080.0f};
++    for (unsigned axis = 0; axis < 2; ++axis) {
++        const auto* row = matrix[axis];
++        const float x0 = row[0] * box.i.x;
++        const float x1 = row[0] * box.f.x;
++        const float y0 = row[1] * box.i.y;
++        const float y1 = row[1] * box.f.y;
++        const float edgeX = bottomRight ? std::max(x0, x1) : std::min(x0, x1);
++        const float edgeY = bottomRight ? std::max(y0, y1) : std::min(y0, y1);
++        axes[axis] = ps3::hud::integerAxis(origin[axis], span[axis], pixels[axis], row[3] + edgeX + edgeY);
++    }
++    return true;
++}
++#endif
++
+ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGraf, bool param_4) {
+     param_4 = param_4 && mVisible;
+     if (p_grafCtx->getGrafType() != 1) {
+@@ -326,16 +366,40 @@ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGr
+         }
+ 
+         JGeometry::TBox2<f32> scissorBounds(0, 0, 0, 0);
++        const auto* clip = &mClipRect;
++#if DUSK_PLATFORM_PS3
++        ps3::hud::Axis axes[2];
++        JGeometry::TBox2<f32> hudClip;
++        const bool scaleHud = param_4 && isOrthoGraf &&
++            hudTransform(this, *static_cast<const J2DOrthoGraph*>(p_grafCtx), axes);
++        if (scaleHud) {
++            hudClip.set(axes[0].map(clip->i.x), axes[1].map(clip->i.y),
++                        axes[0].map(clip->f.x), axes[1].map(clip->f.y));
++            clip = &hudClip;
++        }
++#endif
+         if (param_4 && isOrthoGraf) {
+-            ((J2DOrthoGraph*)p_grafCtx)->scissorBounds(&scissorBounds, &mClipRect);
++            ((J2DOrthoGraph*)p_grafCtx)->scissorBounds(&scissorBounds, clip);
+         }
+ 
+-        if (param_4 && (mClipRect.isValid() || !isOrthoGraf)) {
++        if (param_4 && (clip->isValid() || !isOrthoGraf)) {
+             J2DGrafContext tmpGraf(*p_grafCtx);
+             if (isOrthoGraf) {
+                 tmpGraf.scissor(scissorBounds);
+                 tmpGraf.setScissor();
+             }
++#if DUSK_PLATFORM_PS3
++            if (scaleHud) {
++                // Apply the same screen-space transform to each picture and its clip.
++                // Keep the original pane matrices available to the rest of the layout.
++                for (unsigned axis = 0; axis < 2; ++axis) {
++                    for (float& component : tmpGraf.mPosMtx[axis]) {
++                        component *= axes[axis].scale;
++                    }
++                    tmpGraf.mPosMtx[axis][3] += axes[axis].offset;
++                }
++            }
++#endif
+             GXSetCullMode((GXCullMode)mCullMode);
+             drawSelf(x, y, &tmpGraf.mPosMtx);
+         }
 diff --git a/libs/JSystem/src/J2DGraph/J2DPicture.cpp b/libs/JSystem/src/J2DGraph/J2DPicture.cpp
 index 774b3d3..ff4d799 100644
 --- a/libs/JSystem/src/J2DGraph/J2DPicture.cpp
@@ -6109,10 +6210,47 @@ index 80dd19c..05e4849 100644
          ((daPy_getPlayerActorClass()->getSumouMode() != 0) || (mStatus & 0x100) ||
           (mStatus & 0x80) || (mStatus & 0x40000000) || (mStatus & 0x1000) || (mStatus & 0x100000) ||
 diff --git a/src/d/d_meter2_draw.cpp b/src/d/d_meter2_draw.cpp
-index 39712be..d0e6314 100644
+index 39712be3cc..e0d1f7897e 100644
 --- a/src/d/d_meter2_draw.cpp
 +++ b/src/d/d_meter2_draw.cpp
-@@ -1597,6 +1597,7 @@ void dMeter2Draw_c::drawPikariHakusha(f32 i_posX, f32 i_posY, f32 i_frame, f32 i
+@@ -22,6 +22,11 @@
+ #include "d/d_pane_class.h"
+ #include <cstring>
+ 
++#if DUSK_PLATFORM_PS3
++#include "JSystem/J2DGraph/J2DOrthoGraph.h"
++#include "../../../ps3/hud_layout.hpp"
++#endif
++
+ #if TARGET_PC
+ #include "dusk/game_clock.h"
+ #include "dusk/interp/frame_interpolation.h"
+@@ -731,7 +736,24 @@ void dMeter2Draw_c::draw() {
+     }
+ #endif
+ 
++#if DUSK_PLATFORM_PS3
++    {
++        const ps3::hud::Scope hud(mpLifeParent->getPanePtr(), mpRupeeKeyParent->getPanePtr());
++        if (ps3::hud::current() && graf_ctx->getGrafType() == 1) {
++            const auto* view = static_cast<const J2DOrthoGraph*>(graf_ctx)->getOrtho();
++            static JGeometry::TBox2<f32> reported(0, 0, 0, 0);
++            if (reported.i.x != view->i.x || reported.i.y != view->i.y ||
++                reported.f.x != view->f.x || reported.f.y != view->f.y) {
++                OSReport("HUD: 2x filtered ortho [%.2f,%.2f] to [%.2f,%.2f] at 1920x1080\n",
++                         view->i.x, view->i.y, view->f.x, view->f.y);
++                reported = *view;
++            }
++        }
++        mpScreen->draw(0.0f, 0.0f, graf_ctx);
++    }
++#else
+     mpScreen->draw(0.0f, 0.0f, graf_ctx);
++#endif
+     drawKanteraScreen(1);
+     drawKanteraScreen(2);
+ 
+@@ -1597,6 +1619,7 @@ void dMeter2Draw_c::drawPikariHakusha(f32 i_posX, f32 i_posY, f32 i_frame, f32 i
  }
  
  void dMeter2Draw_c::changeTextureLife(int i_no, bool param_1, u8 i_quarterNum) {
@@ -6120,7 +6258,7 @@ index 39712be..d0e6314 100644
      if (param_1) {
          if (i_quarterNum == 0xFF) {
              mpLifeTexture[i_no][0]->show();
-@@ -2495,6 +2496,7 @@ void dMeter2Draw_c::setAlphaKeyAnimeMax() {
+@@ -2495,6 +2518,7 @@ void dMeter2Draw_c::setAlphaKeyAnimeMax() {
  
  void dMeter2Draw_c::drawButtonA(u8 i_action, f32 i_posX, f32 i_posY, f32 i_textPosX, f32 i_textPosY,
                                  f32 i_scale, bool param_6, bool param_7) {
@@ -6128,7 +6266,7 @@ index 39712be..d0e6314 100644
      char* mp_string = getActionString(i_action, 1, &field_0x761);
      f32 var_f31 = g_drawHIO.mButtonAScale;
      f32 var_f30 = g_drawHIO.mButtonATextScale;
-@@ -2564,6 +2566,7 @@ void dMeter2Draw_c::drawButtonA(u8 i_action, f32 i_posX, f32 i_posY, f32 i_textP
+@@ -2564,6 +2588,7 @@ void dMeter2Draw_c::drawButtonA(u8 i_action, f32 i_posX, f32 i_posY, f32 i_textP
  
  void dMeter2Draw_c::drawButtonB(u8 i_action, bool param_1, f32 i_posX, f32 i_posY, f32 i_textPosX,
                                  f32 i_textPosY, f32 i_scale, bool param_7) {
@@ -6136,7 +6274,7 @@ index 39712be..d0e6314 100644
      int var_r31 = 0;
      f32 var_f31 = g_drawHIO.mButtonBScale;
      f32 var_f30 = g_drawHIO.mButtonBFontScale;
-@@ -2675,6 +2678,7 @@ void dMeter2Draw_c::drawButtonB(u8 i_action, bool param_1, f32 i_posX, f32 i_pos
+@@ -2675,6 +2700,7 @@ void dMeter2Draw_c::drawButtonB(u8 i_action, bool param_1, f32 i_posX, f32 i_pos
  }
  
  void dMeter2Draw_c::drawButtonR(u8 unused0, u8 i_action, bool unused1, bool unused2) {
@@ -6144,7 +6282,7 @@ index 39712be..d0e6314 100644
      mpScreen->search(MULTI_CHAR('item_r_n'))->hide();
      mpTextXY[2]->show();
  
-@@ -2685,6 +2689,7 @@ void dMeter2Draw_c::drawButtonR(u8 unused0, u8 i_action, bool unused1, bool unus
+@@ -2685,6 +2711,7 @@ void dMeter2Draw_c::drawButtonR(u8 unused0, u8 i_action, bool unused1, bool unus
  }
  
  void dMeter2Draw_c::drawButtonZ(u8 i_action) {
@@ -6152,7 +6290,7 @@ index 39712be..d0e6314 100644
      char* mp_string = getActionString(i_action, 1, &field_0x764);
  
      if (dComIfGp_isZSetFlag(2) || dComIfGp_isZSetFlag(4)) {
-@@ -2723,6 +2728,7 @@ void dMeter2Draw_c::drawButtonZ(u8 i_action) {
+@@ -2723,6 +2750,7 @@ void dMeter2Draw_c::drawButtonZ(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButton3D(u8 i_action) {
@@ -6160,7 +6298,7 @@ index 39712be..d0e6314 100644
      getActionString(i_action, 1, &field_0x765);
      if (i_action != 0) {
          field_0x765 = 7;
-@@ -2730,6 +2736,7 @@ void dMeter2Draw_c::drawButton3D(u8 i_action) {
+@@ -2730,6 +2758,7 @@ void dMeter2Draw_c::drawButton3D(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButtonC(u8 i_action, bool unused) {
@@ -6168,7 +6306,7 @@ index 39712be..d0e6314 100644
      getActionString(i_action, 1, &field_0x766);
      if (i_action != 0 && (dComIfGp_isCStickSetFlag(2) & 1 || dComIfGp_isCStickSetFlag(4))) {
          field_0x766 = 7;
-@@ -2737,6 +2744,7 @@ void dMeter2Draw_c::drawButtonC(u8 i_action, bool unused) {
+@@ -2737,6 +2766,7 @@ void dMeter2Draw_c::drawButtonC(u8 i_action, bool unused) {
  }
  
  void dMeter2Draw_c::drawButtonS(u8 i_action) {
@@ -6176,7 +6314,7 @@ index 39712be..d0e6314 100644
      getActionString(i_action, 1, &field_0x767);
      if (i_action != 0) {
          field_0x767 = 7;
-@@ -2744,6 +2752,7 @@ void dMeter2Draw_c::drawButtonS(u8 i_action) {
+@@ -2744,6 +2774,7 @@ void dMeter2Draw_c::drawButtonS(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButtonBin(u8 i_action) {
@@ -6184,7 +6322,7 @@ index 39712be..d0e6314 100644
      int bottle_num = 0;
      for (int i = 0; i < 4; i++) {
          if (dComIfGs_getItem((u8)(SLOT_11 + i), true) != dItemNo_NONE_e) {
-@@ -2760,6 +2769,7 @@ void dMeter2Draw_c::drawButtonBin(u8 i_action) {
+@@ -2760,6 +2791,7 @@ void dMeter2Draw_c::drawButtonBin(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButtonXY(int i_no, u8 i_itemNo, u8 i_action, bool param_3, bool param_4) {
@@ -6192,7 +6330,7 @@ index 39712be..d0e6314 100644
      JUT_ASSERT(0, i_no < SELECT_MAX_e);
  
      static u64 const tag[] = {MULTI_CHAR('item_x_n'), MULTI_CHAR('item_y_n')};
-@@ -2923,6 +2933,7 @@ f32 dMeter2Draw_c::getButtonCrossParentInitTransY() {
+@@ -2923,6 +2955,7 @@ f32 dMeter2Draw_c::getButtonCrossParentInitTransY() {
  }
  
  void dMeter2Draw_c::drawButtonCross(f32 i_posX, f32 i_posY) {
@@ -6200,7 +6338,7 @@ index 39712be..d0e6314 100644
      IF_DUSK_BLOCK(!isExecuting())
      mpButtonCrossParent->scale(g_drawHIO.mButtonCrossScale IF_DUSK(* dGetUserHudScale()),
                                 g_drawHIO.mButtonCrossScale IF_DUSK(* dGetUserHudScale()));
-@@ -3650,6 +3661,7 @@ ResTIMG* dMeter2Draw_c::getNumberTexture(int i) {
+@@ -3650,6 +3683,7 @@ ResTIMG* dMeter2Draw_c::getNumberTexture(int i) {
  }
  
  char* dMeter2Draw_c::getActionString(u8 i_action, u8 i_type, u8* param_2) {
@@ -6208,7 +6346,7 @@ index 39712be..d0e6314 100644
      static u32 i_action_num[] = {
          0,    1001, 1002, 1003, 1004, 1005, 1006, 1007, 1387, 1009, 1010, 1011, 1012, 1013, 1014,
          1015, 1033, 1016, 1017, 1018, 1019, 1020, 1045, 1022, 1026, 1027, 1028, 1029, 1030, 1024,
-@@ -3709,6 +3721,7 @@ char* dMeter2Draw_c::getActionString(u8 i_action, u8 i_type, u8* param_2) {
+@@ -3709,6 +3743,7 @@ char* dMeter2Draw_c::getActionString(u8 i_action, u8 i_type, u8* param_2) {
  }
  
  void dMeter2Draw_c::changeTextureItemB(u8 i_itemNo) {
@@ -6216,7 +6354,7 @@ index 39712be..d0e6314 100644
      int var_r31 = 0;
      if (i_itemNo == dItemNo_LURE_ROD_e) {
          var_r31 = 2;
-@@ -3753,6 +3766,7 @@ void dMeter2Draw_c::changeTextureItemB(u8 i_itemNo) {
+@@ -3753,6 +3788,7 @@ void dMeter2Draw_c::changeTextureItemB(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::changeTextureItemXY(int i_no, u8 i_itemNo) {
@@ -6224,7 +6362,7 @@ index 39712be..d0e6314 100644
      JUT_ASSERT(0, i_no < SELECT_MAX_e);
  
      if (i_itemNo == dItemNo_LIGHT_ARROW_e) {
-@@ -3977,6 +3991,7 @@ u8 dMeter2Draw_c::isButtonVisible() {
+@@ -3977,6 +4013,7 @@ u8 dMeter2Draw_c::isButtonVisible() {
  }
  
  void dMeter2Draw_c::setItemParamX(u8 i_itemNo) {
@@ -6232,7 +6370,7 @@ index 39712be..d0e6314 100644
      if (g_drawHIO.mButtonDebug[0]) {
          mItemParams[SELECT_X_e].pos_x = g_drawHIO.mButtonXItemPosX;
          mItemParams[SELECT_X_e].pos_y = g_drawHIO.mButtonXItemPosY;
-@@ -4056,6 +4071,7 @@ void dMeter2Draw_c::setItemParamX(u8 i_itemNo) {
+@@ -4056,6 +4093,7 @@ void dMeter2Draw_c::setItemParamX(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::setItemParamY(u8 i_itemNo) {
@@ -6240,7 +6378,7 @@ index 39712be..d0e6314 100644
      if (g_drawHIO.mButtonDebug[1]) {
          mItemParams[SELECT_Y_e].pos_x = g_drawHIO.mButtonYItemPosX;
          mItemParams[SELECT_Y_e].pos_y = g_drawHIO.mButtonYItemPosY;
-@@ -4135,6 +4151,7 @@ void dMeter2Draw_c::setItemParamY(u8 i_itemNo) {
+@@ -4135,6 +4173,7 @@ void dMeter2Draw_c::setItemParamY(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::setItemParamZ(u8 i_itemNo) {
@@ -6248,7 +6386,7 @@ index 39712be..d0e6314 100644
      if (g_drawHIO.mButtonDebug[2]) {
          mItemParams[SELECT_Z_e].pos_x = g_drawHIO.field_0x1cc;
          mItemParams[SELECT_Z_e].pos_y = g_drawHIO.field_0x1d0;
-@@ -4214,6 +4231,7 @@ void dMeter2Draw_c::setItemParamZ(u8 i_itemNo) {
+@@ -4214,6 +4253,7 @@ void dMeter2Draw_c::setItemParamZ(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::setItemParamB(u8 i_itemNo) {
