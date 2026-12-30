@@ -305,6 +305,15 @@ are 2.376× and 2.411×. To reach two output pixels per layout unit use
 `sy = 2 * layoutHeight / outputHeight`, about 0.8417 and 0.8296.
 An 8/9 multiplier leaves both axes fractional.
 
+PlayStation prompts stand in a diamond, as in the HD edition: `Diamond` in
+`ps3/button_glyphs.cpp` moves the panes of `zelda_game_image.blo` through
+`J2DPane::mPlacement`, on top of the game's own positions, so its animations
+and the GameCube style stay as they are. The scrollwork is `glyphs/ornament.py`.
+
+The file select and save layouts are widened to 16:9 for the wall and the
+rails. Their boxes keep the 4:3 shape (`keepShape`, also `mPlacement`). A fixed
+pane scale would not do: the layouts hide boxes by animating their width to 0.
+
 Start with life and rupees at native 1080/1080. Preserve the edge anchor,
 round the group's final origin in output pixels, then apply the two factors
 to offsets around that anchor. Transform clips, cursor and text together.
@@ -456,20 +465,11 @@ artwork displays on a PS3.
 
 ## 6. SELECT menu
 
-Keep the existing double-buffered overlay and pad capture. Replace the 16-row
-list in `ps3/debug_menu.cpp:447–593` with Resume, Display, Screenshot and
-Quit to XMB. Keep quit confirmation and L3 capture. Put frame rate, V-sync,
-internal/output resolution and FPS counter under Display. Add HUD size,
-prompts and AA as each feature lands. Keep warp, reverb, restart and test
-controls available to developers through the lab or a developer build.
+`ps3/debug_menu.cpp` holds the pages (Display, Debug, Debug → Warp) and
+`ps3/menu_art.cpp` their look: the Options screen's frame, bracket and value
+fields on the 960×540 overlay. Its pictures come from `/res/Layout/optres.arc`
+and its lettering, the headings' Reishotai, from `/res/Fontus/rubyres.arc`.
+Both are read once, when the overlay first shows something. Without them it
+falls back to plain fills and the Terminus font. The game's own `shot` leaves
+the overlay out. Use the `window:` step of `tools/rpcs3.py` to see it.
 
-F-Zero's `ps3/pad/art.c` reads windows, arrows and lettering from the disc.
-Use Dusklight's own options screen as the reference. Its
-[`d_menu_option.cpp`](https://github.com/TwilitRealm/dusklight/blob/77705f8/src/d/d_menu_option.cpp#L125-L218)
-loads `zelda_option_base.blo`, the selection and shadow layouts, the message
-font and a yes/no window. Inspect those layouts for frame pieces and cursor
-textures. Cache owned copies while the archive is valid. Draw a centred
-window, a single selection ornament, aligned values and one line of contextual
-help. Keep a plain fallback for early boot and missing assets. Test opening
-before a save loads, across resolution changes and during scene transitions.
-Verify that closing swallows input and that no stale archive pointers survive.

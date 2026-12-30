@@ -304,9 +304,10 @@ add_executable(dusklight_ps3_bootstrap
     "${AURORA_SOURCE_DIR}/lib/dolphin/gx/GXVert.cpp")
 target_sources(dusklight_ps3_bootstrap PRIVATE "${AURORA_SOURCE_DIR}/lib/dolphin/pad/clamp.cpp")
 set(PS3_BUTTON_GLYPH_DATA "${CMAKE_CURRENT_SOURCE_DIR}/glyphs/buttons.bti")
+set(PS3_BUTTON_ORNAMENT "${CMAKE_CURRENT_SOURCE_DIR}/glyphs/ornament.bti")
 set_source_files_properties(button_glyphs.cpp PROPERTIES
-    COMPILE_DEFINITIONS "PS3_BUTTON_GLYPH_DATA=\"${PS3_BUTTON_GLYPH_DATA}\""
-    OBJECT_DEPENDS "${PS3_BUTTON_GLYPH_DATA}")
+    COMPILE_DEFINITIONS "PS3_BUTTON_GLYPH_DATA=\"${PS3_BUTTON_GLYPH_DATA}\";PS3_BUTTON_ORNAMENT=\"${PS3_BUTTON_ORNAMENT}\""
+    OBJECT_DEPENDS "${PS3_BUTTON_GLYPH_DATA};${PS3_BUTTON_ORNAMENT}")
 target_include_directories(dusklight_ps3_bootstrap PRIVATE "${AURORA_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src"

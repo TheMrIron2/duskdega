@@ -255,6 +255,35 @@ index fdf5b66..a1854e8 100644
      static void multVec(const BE(Vec)* a, Vec* b) {
          Vec aCopy = *a;
          multVec(&aCopy, b);
+diff --git a/libs/JSystem/include/JSystem/J2DGraph/J2DPane.h b/libs/JSystem/include/JSystem/J2DGraph/J2DPane.h
+index a588b4e7f7..8d89c328d1 100644
+--- a/libs/JSystem/include/JSystem/J2DGraph/J2DPane.h
++++ b/libs/JSystem/include/JSystem/J2DGraph/J2DPane.h
+@@ -7,6 +7,12 @@
+ #include <mtx.h>
+ #include "helpers/endian.h"
+ 
++#if DUSK_PLATFORM_PS3
++namespace ps3::buttonGlyphs {
++struct Placement;
++}
++#endif
++
+ class J2DAnmBase;
+ class J2DAnmColor;
+ class J2DAnmTransform;
+@@ -234,7 +240,11 @@ public:
+     /* 0xF8 */ const J2DAnmTransform* mTransform;
+ 
+     #if !(PLATFORM_WII || PLATFORM_SHIELD)
++#if DUSK_PLATFORM_PS3
++    /* 0xFC */ const ps3::buttonGlyphs::Placement* mPlacement = NULL; // where the PlayStation prompts put it
++#else
+     /* 0xFC */ u32 _fc;
++#endif
+     #endif
+ };
+ 
 diff --git a/libs/JSystem/include/JSystem/J2DGraph/J2DPicture.h b/libs/JSystem/include/JSystem/J2DGraph/J2DPicture.h
 index f311e191fa..6e340d3819 100644
 --- a/libs/JSystem/include/JSystem/J2DGraph/J2DPicture.h
@@ -394,21 +423,22 @@ index dd67ba2..8983b07 100644
      }
  }
 diff --git a/libs/JSystem/src/J2DGraph/J2DPane.cpp b/libs/JSystem/src/J2DGraph/J2DPane.cpp
-index 01ab0e5444..d96124c93d 100644
+index 01ab0e5444..7c1a64a45d 100644
 --- a/libs/JSystem/src/J2DGraph/J2DPane.cpp
 +++ b/libs/JSystem/src/J2DGraph/J2DPane.cpp
-@@ -7,6 +7,10 @@
+@@ -7,6 +7,11 @@
  #include "JSystem/J3DGraphBase/J3DTransform.h"
  #include "JSystem/JSupport/JSURandomInputStream.h"
  #include "JSystem/JUtility/JUTResource.h"
 +#if DUSK_PLATFORM_PS3
++#include "../../../../../ps3/button_glyphs.hpp"
 +#include "../../../../../ps3/hud_layout.hpp"
 +#include <algorithm>
 +#endif
  #ifndef __MWERKS__
  #include "helpers/math.h"
  #endif
-@@ -246,6 +250,25 @@ bool J2DPane::insertChild(J2DPane* p_prev, J2DPane* p_child) {
+@@ -246,6 +251,25 @@ bool J2DPane::insertChild(J2DPane* p_prev, J2DPane* p_child) {
      return result;
  }
  
@@ -434,7 +464,19 @@ index 01ab0e5444..d96124c93d 100644
  void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGraf, bool param_4) {
      param_4 = param_4 && mVisible;
      if (p_grafCtx->getGrafType() != 1) {
-@@ -326,16 +349,43 @@ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGr
+@@ -282,6 +306,11 @@ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGr
+                 mPositionMtx[0][1] *= f31;
+                 mPositionMtx[0][2] *= f31;
+             }
++#endif
++#if DUSK_PLATFORM_PS3
++            if (mPlacement != NULL) {
++                calcMtx();  // the prompt style and a conversation move it without the game's doing
++            }
+ #endif
+             MTXConcat(parent->mGlobalMtx, mPositionMtx, mGlobalMtx);
+ #if !PLATFORM_GCN
+@@ -326,16 +355,43 @@ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGr
          }
  
          JGeometry::TBox2<f32> scissorBounds(0, 0, 0, 0);
@@ -480,6 +522,28 @@ index 01ab0e5444..d96124c93d 100644
              GXSetCullMode((GXCullMode)mCullMode);
              drawSelf(x, y, &tmpGraf.mPosMtx);
          }
+@@ -507,6 +563,12 @@ bool J2DPane::isUsed(const ResFONT* p_font) {
+ }
+ 
+ void J2DPane::makeMatrix(f32 param_0, f32 param_1, f32 param_2, f32 param_3) {
++    f32 scaleX = mScaleX, scaleY = mScaleY;
++#if DUSK_PLATFORM_PS3
++    if (mPlacement != NULL) {
++        ps3::buttonGlyphs::place(*mPlacement, &param_0, &param_1, &scaleX, &scaleY);
++    }
++#endif
+     f32 tmpX = mRotateOffsetX - param_2;
+     f32 tmpY = mRotateOffsetY - param_3;
+     Mtx rotX, rotY, rotZ, rotMtx, mtx, tmp;
+@@ -516,7 +578,7 @@ void J2DPane::makeMatrix(f32 param_0, f32 param_1, f32 param_2, f32 param_3) {
+     MTXRotRad(rotZ, 'z', DEG_TO_RAD(-mRotateZ));
+     MTXConcat(rotZ, rotX, tmp);
+     MTXConcat(rotY, tmp, rotMtx);
+-    MTXScaleApply(mtx, mPositionMtx, mScaleX, mScaleY, 1);
++    MTXScaleApply(mtx, mPositionMtx, scaleX, scaleY, 1);
+     MTXConcat(rotMtx, mPositionMtx, tmp);
+     MTXTransApply(tmp, mPositionMtx, param_0 + tmpX, param_1 + tmpY, 0);
+ }
 diff --git a/libs/JSystem/src/J2DGraph/J2DPicture.cpp b/libs/JSystem/src/J2DGraph/J2DPicture.cpp
 index 774b3d31af..35b2f66912 100644
 --- a/libs/JSystem/src/J2DGraph/J2DPicture.cpp
@@ -4863,7 +4927,7 @@ index a078569..0eb51c6 100644
          mActor->eventInfo.onCondition(2);
          return TRUE;
 diff --git a/src/d/d_file_select.cpp b/src/d/d_file_select.cpp
-index 480e10fdf7..460ff982e6 100644
+index 480e10fdf7..6f9c187a08 100644
 --- a/src/d/d_file_select.cpp
 +++ b/src/d/d_file_select.cpp
 @@ -3,7 +3,11 @@
@@ -4873,29 +4937,50 @@ index 480e10fdf7..460ff982e6 100644
 +#include <cstdio>
  #include "d/dolzel.h"  // IWYU pragma: keep
 +#if DUSK_PLATFORM_PS3
-+#include "../../../ps3/hud_layout.hpp"
++#include "../../../ps3/button_glyphs.hpp"
 +#endif
  
  #include "JSystem/J2DGraph/J2DAnmLoader.h"
  #include "JSystem/J2DGraph/J2DTextBox.h"
-@@ -4689,11 +4693,17 @@ void dDlst_FileSelCp_c::draw() {
- 
- void dDlst_FileSelYn_c::draw() {
-     J2DGrafContext* graf = dComIfGp_getCurrentGrafPort();
+@@ -4305,6 +4309,30 @@ void dFile_select_c::fileSelectWide() {
+     const f32 rootScale = wideScaling ? mDoGph_gInf_c::hudAspectScaleUp : 1.0f;
+     const f32 childScale = wideScaling ? mDoGph_gInf_c::hudAspectScaleDown : 1.0f;
+     const f32 rootTransX = wideScaling ? mDoGph_gInf_c::getSafeMinXF() : 0.0f;
 +#if DUSK_PLATFORM_PS3
-+    const ps3::hud::ProjectionScope hud(graf, ps3::hud::Anchor::Center);
++    fileSel.Scr->scale(rootScale, 1.0f);
++    fileSel.Scr->translate(rootTransX, 0.0f);
++    fileSel.Scr->search(MULTI_CHAR('w_btn_n'))->scale(childScale, 1.0f);
++    // The wall and the rails fill the screen. The boxes keep their 4:3 shape with everything in them.
++    for (const u64 tag : {MULTI_CHAR('w_sel_00'), MULTI_CHAR('w_sel_01'), MULTI_CHAR('w_sel_02'),
++                          MULTI_CHAR('w_sub_n'), MULTI_CHAR('w_mg_n'), MULTI_CHAR('w_er_n'),
++                          MULTI_CHAR('name_n')}) {
++        ps3::buttonGlyphs::keepShape(fileSel.Scr->search(tag), &mDoGph_gInf_c::hudAspectScaleDown);
++    }
++    // The rail itself and its shadow, which are in one group with the title's plate. The strips hang from their joint.
++    for (const u64 tag : {MULTI_CHAR('w_mg_w04'), MULTI_CHAR('w_mg_w05'), MULTI_CHAR('w_mg_w07'),
++                          MULTI_CHAR('w_mgw00'), MULTI_CHAR('w_mgw01'), MULTI_CHAR('w_mgw03'),
++                          MULTI_CHAR('w_mgkage')}) {
++        fileSel.Scr->search(tag)->scale(rootScale, 1.0f);
++    }
++    // Spirals on the rail
++    for (const u64 tag : {MULTI_CHAR('w_uzu00'), MULTI_CHAR('w_uzu01'), MULTI_CHAR('w_uzu02'),
++                          MULTI_CHAR('w_uzu03'), MULTI_CHAR('w_uzu04'), MULTI_CHAR('w_uzu05'),
++                          MULTI_CHAR('w_uzu06'), MULTI_CHAR('w_uzu07'), MULTI_CHAR('w_uzu08'),
++                          MULTI_CHAR('w_uzu09')}) {
++        fileSel.Scr->search(tag)->scale(childScale, 1.0f);
++    }
++#else
+ 
+     mYnSel.ScrYn->scale(rootScale, 1.0f);
+     mYnSel.ScrYn->translate(rootTransX, 0.0f);
+@@ -4466,6 +4494,7 @@ void dFile_select_c::fileSelectWide() {
+         }
+         break;
+     }
 +#endif
-     ScrYn->draw(0.0f, 0.0f, graf);
  }
  
- void dDlst_FileSel3m_c::draw() {
-     J2DGrafContext* graf = dComIfGp_getCurrentGrafPort();
-+#if DUSK_PLATFORM_PS3
-+    const ps3::hud::ProjectionScope hud(graf, ps3::hud::Anchor::Center);
-+#endif
-     Scr3m->draw(0.0f, 0.0f, graf);
- }
- 
+ void dFile_select_c::presentLayoutAnims() {
 diff --git a/src/d/d_kankyo_rain.cpp b/src/d/d_kankyo_rain.cpp
 index d682736..efa869a 100644
 --- a/src/d/d_kankyo_rain.cpp
@@ -6308,22 +6393,23 @@ index 80dd19c..05e4849 100644
          ((daPy_getPlayerActorClass()->getSumouMode() != 0) || (mStatus & 0x100) ||
           (mStatus & 0x80) || (mStatus & 0x40000000) || (mStatus & 0x1000) || (mStatus & 0x100000) ||
 diff --git a/src/d/d_meter2_draw.cpp b/src/d/d_meter2_draw.cpp
-index 39712be3cc..fd53a0709d 100644
+index 39712be3cc..27421f1b32 100644
 --- a/src/d/d_meter2_draw.cpp
 +++ b/src/d/d_meter2_draw.cpp
-@@ -22,6 +22,11 @@
+@@ -22,6 +22,12 @@
  #include "d/d_pane_class.h"
  #include <cstring>
  
 +#if DUSK_PLATFORM_PS3
 +#include "JSystem/J2DGraph/J2DOrthoGraph.h"
++#include "../../../ps3/button_glyphs.hpp"
 +#include "../../../ps3/hud_layout.hpp"
 +#endif
 +
  #if TARGET_PC
  #include "dusk/game_clock.h"
  #include "dusk/interp/frame_interpolation.h"
-@@ -731,10 +736,31 @@ void dMeter2Draw_c::draw() {
+@@ -731,10 +737,31 @@ void dMeter2Draw_c::draw() {
      }
  #endif
  
@@ -6355,7 +6441,7 @@ index 39712be3cc..fd53a0709d 100644
      IF_DUSK_BLOCK(!touchControlsEnabled)
      for (int i = 0; i < 2; i++) {
          if (mpItemXY[i] != NULL) {
-@@ -783,8 +809,14 @@ void dMeter2Draw_c::draw() {
+@@ -783,8 +810,14 @@ void dMeter2Draw_c::draw() {
          }
      }
      IF_DUSK_BLOCK_END
@@ -6370,7 +6456,7 @@ index 39712be3cc..fd53a0709d 100644
          f32 var_f28 = g_drawHIO.mLightDrop.mPikariScaleNormal;
          f32 var_f29 = g_drawHIO.mLightDrop.mDropPikariAnimSpeed;
  
-@@ -862,6 +894,9 @@ void dMeter2Draw_c::draw() {
+@@ -862,6 +895,9 @@ void dMeter2Draw_c::draw() {
      if (!touchControlsEnabled && field_0x738 > 0.0f) {
  #else
      if (field_0x738 > 0.0f) {
@@ -6380,7 +6466,7 @@ index 39712be3cc..fd53a0709d 100644
  #endif
          drawPikari(mpButtonMidona, &field_0x738, g_drawHIO.mMidnaIconPikariScale,
                     g_drawHIO.mMidnaIconPikariFrontOuter, g_drawHIO.mMidnaIconPikariFrontInner,
-@@ -1597,6 +1632,7 @@ void dMeter2Draw_c::drawPikariHakusha(f32 i_posX, f32 i_posY, f32 i_frame, f32 i
+@@ -1597,6 +1633,7 @@ void dMeter2Draw_c::drawPikariHakusha(f32 i_posX, f32 i_posY, f32 i_frame, f32 i
  }
  
  void dMeter2Draw_c::changeTextureLife(int i_no, bool param_1, u8 i_quarterNum) {
@@ -6388,7 +6474,7 @@ index 39712be3cc..fd53a0709d 100644
      if (param_1) {
          if (i_quarterNum == 0xFF) {
              mpLifeTexture[i_no][0]->show();
-@@ -1828,6 +1864,10 @@ void dMeter2Draw_c::drawKanteraScreen(u8 i_meterType) {
+@@ -1828,6 +1865,10 @@ void dMeter2Draw_c::drawKanteraScreen(u8 i_meterType) {
      mpMagicParent->paneTrans(field_0x5e4[i_meterType], field_0x5f0[i_meterType]);
  #endif
  
@@ -6399,7 +6485,7 @@ index 39712be3cc..fd53a0709d 100644
      mpKanteraScreen->draw(0.0f, 0.0f, graf_ctx);
  }
  
-@@ -2495,6 +2535,7 @@ void dMeter2Draw_c::setAlphaKeyAnimeMax() {
+@@ -2495,6 +2536,7 @@ void dMeter2Draw_c::setAlphaKeyAnimeMax() {
  
  void dMeter2Draw_c::drawButtonA(u8 i_action, f32 i_posX, f32 i_posY, f32 i_textPosX, f32 i_textPosY,
                                  f32 i_scale, bool param_6, bool param_7) {
@@ -6407,7 +6493,7 @@ index 39712be3cc..fd53a0709d 100644
      char* mp_string = getActionString(i_action, 1, &field_0x761);
      f32 var_f31 = g_drawHIO.mButtonAScale;
      f32 var_f30 = g_drawHIO.mButtonATextScale;
-@@ -2564,6 +2605,7 @@ void dMeter2Draw_c::drawButtonA(u8 i_action, f32 i_posX, f32 i_posY, f32 i_textP
+@@ -2564,6 +2606,7 @@ void dMeter2Draw_c::drawButtonA(u8 i_action, f32 i_posX, f32 i_posY, f32 i_textP
  
  void dMeter2Draw_c::drawButtonB(u8 i_action, bool param_1, f32 i_posX, f32 i_posY, f32 i_textPosX,
                                  f32 i_textPosY, f32 i_scale, bool param_7) {
@@ -6415,7 +6501,7 @@ index 39712be3cc..fd53a0709d 100644
      int var_r31 = 0;
      f32 var_f31 = g_drawHIO.mButtonBScale;
      f32 var_f30 = g_drawHIO.mButtonBFontScale;
-@@ -2675,6 +2717,7 @@ void dMeter2Draw_c::drawButtonB(u8 i_action, bool param_1, f32 i_posX, f32 i_pos
+@@ -2675,6 +2718,7 @@ void dMeter2Draw_c::drawButtonB(u8 i_action, bool param_1, f32 i_posX, f32 i_pos
  }
  
  void dMeter2Draw_c::drawButtonR(u8 unused0, u8 i_action, bool unused1, bool unused2) {
@@ -6423,7 +6509,7 @@ index 39712be3cc..fd53a0709d 100644
      mpScreen->search(MULTI_CHAR('item_r_n'))->hide();
      mpTextXY[2]->show();
  
-@@ -2685,6 +2728,7 @@ void dMeter2Draw_c::drawButtonR(u8 unused0, u8 i_action, bool unused1, bool unus
+@@ -2685,6 +2729,7 @@ void dMeter2Draw_c::drawButtonR(u8 unused0, u8 i_action, bool unused1, bool unus
  }
  
  void dMeter2Draw_c::drawButtonZ(u8 i_action) {
@@ -6431,7 +6517,7 @@ index 39712be3cc..fd53a0709d 100644
      char* mp_string = getActionString(i_action, 1, &field_0x764);
  
      if (dComIfGp_isZSetFlag(2) || dComIfGp_isZSetFlag(4)) {
-@@ -2723,6 +2767,7 @@ void dMeter2Draw_c::drawButtonZ(u8 i_action) {
+@@ -2723,6 +2768,7 @@ void dMeter2Draw_c::drawButtonZ(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButton3D(u8 i_action) {
@@ -6439,7 +6525,7 @@ index 39712be3cc..fd53a0709d 100644
      getActionString(i_action, 1, &field_0x765);
      if (i_action != 0) {
          field_0x765 = 7;
-@@ -2730,6 +2775,7 @@ void dMeter2Draw_c::drawButton3D(u8 i_action) {
+@@ -2730,6 +2776,7 @@ void dMeter2Draw_c::drawButton3D(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButtonC(u8 i_action, bool unused) {
@@ -6447,7 +6533,7 @@ index 39712be3cc..fd53a0709d 100644
      getActionString(i_action, 1, &field_0x766);
      if (i_action != 0 && (dComIfGp_isCStickSetFlag(2) & 1 || dComIfGp_isCStickSetFlag(4))) {
          field_0x766 = 7;
-@@ -2737,6 +2783,7 @@ void dMeter2Draw_c::drawButtonC(u8 i_action, bool unused) {
+@@ -2737,6 +2784,7 @@ void dMeter2Draw_c::drawButtonC(u8 i_action, bool unused) {
  }
  
  void dMeter2Draw_c::drawButtonS(u8 i_action) {
@@ -6455,7 +6541,7 @@ index 39712be3cc..fd53a0709d 100644
      getActionString(i_action, 1, &field_0x767);
      if (i_action != 0) {
          field_0x767 = 7;
-@@ -2744,6 +2791,7 @@ void dMeter2Draw_c::drawButtonS(u8 i_action) {
+@@ -2744,6 +2792,7 @@ void dMeter2Draw_c::drawButtonS(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButtonBin(u8 i_action) {
@@ -6463,7 +6549,7 @@ index 39712be3cc..fd53a0709d 100644
      int bottle_num = 0;
      for (int i = 0; i < 4; i++) {
          if (dComIfGs_getItem((u8)(SLOT_11 + i), true) != dItemNo_NONE_e) {
-@@ -2760,6 +2808,7 @@ void dMeter2Draw_c::drawButtonBin(u8 i_action) {
+@@ -2760,6 +2809,7 @@ void dMeter2Draw_c::drawButtonBin(u8 i_action) {
  }
  
  void dMeter2Draw_c::drawButtonXY(int i_no, u8 i_itemNo, u8 i_action, bool param_3, bool param_4) {
@@ -6471,7 +6557,7 @@ index 39712be3cc..fd53a0709d 100644
      JUT_ASSERT(0, i_no < SELECT_MAX_e);
  
      static u64 const tag[] = {MULTI_CHAR('item_x_n'), MULTI_CHAR('item_y_n')};
-@@ -2923,6 +2972,7 @@ f32 dMeter2Draw_c::getButtonCrossParentInitTransY() {
+@@ -2923,6 +2973,7 @@ f32 dMeter2Draw_c::getButtonCrossParentInitTransY() {
  }
  
  void dMeter2Draw_c::drawButtonCross(f32 i_posX, f32 i_posY) {
@@ -6479,7 +6565,7 @@ index 39712be3cc..fd53a0709d 100644
      IF_DUSK_BLOCK(!isExecuting())
      mpButtonCrossParent->scale(g_drawHIO.mButtonCrossScale IF_DUSK(* dGetUserHudScale()),
                                 g_drawHIO.mButtonCrossScale IF_DUSK(* dGetUserHudScale()));
-@@ -3650,6 +3700,7 @@ ResTIMG* dMeter2Draw_c::getNumberTexture(int i) {
+@@ -3650,6 +3701,7 @@ ResTIMG* dMeter2Draw_c::getNumberTexture(int i) {
  }
  
  char* dMeter2Draw_c::getActionString(u8 i_action, u8 i_type, u8* param_2) {
@@ -6487,7 +6573,7 @@ index 39712be3cc..fd53a0709d 100644
      static u32 i_action_num[] = {
          0,    1001, 1002, 1003, 1004, 1005, 1006, 1007, 1387, 1009, 1010, 1011, 1012, 1013, 1014,
          1015, 1033, 1016, 1017, 1018, 1019, 1020, 1045, 1022, 1026, 1027, 1028, 1029, 1030, 1024,
-@@ -3709,6 +3760,7 @@ char* dMeter2Draw_c::getActionString(u8 i_action, u8 i_type, u8* param_2) {
+@@ -3709,6 +3761,7 @@ char* dMeter2Draw_c::getActionString(u8 i_action, u8 i_type, u8* param_2) {
  }
  
  void dMeter2Draw_c::changeTextureItemB(u8 i_itemNo) {
@@ -6495,7 +6581,7 @@ index 39712be3cc..fd53a0709d 100644
      int var_r31 = 0;
      if (i_itemNo == dItemNo_LURE_ROD_e) {
          var_r31 = 2;
-@@ -3753,6 +3805,7 @@ void dMeter2Draw_c::changeTextureItemB(u8 i_itemNo) {
+@@ -3753,6 +3806,7 @@ void dMeter2Draw_c::changeTextureItemB(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::changeTextureItemXY(int i_no, u8 i_itemNo) {
@@ -6503,7 +6589,7 @@ index 39712be3cc..fd53a0709d 100644
      JUT_ASSERT(0, i_no < SELECT_MAX_e);
  
      if (i_itemNo == dItemNo_LIGHT_ARROW_e) {
-@@ -3977,6 +4030,7 @@ u8 dMeter2Draw_c::isButtonVisible() {
+@@ -3977,6 +4031,7 @@ u8 dMeter2Draw_c::isButtonVisible() {
  }
  
  void dMeter2Draw_c::setItemParamX(u8 i_itemNo) {
@@ -6511,7 +6597,7 @@ index 39712be3cc..fd53a0709d 100644
      if (g_drawHIO.mButtonDebug[0]) {
          mItemParams[SELECT_X_e].pos_x = g_drawHIO.mButtonXItemPosX;
          mItemParams[SELECT_X_e].pos_y = g_drawHIO.mButtonXItemPosY;
-@@ -4056,6 +4110,7 @@ void dMeter2Draw_c::setItemParamX(u8 i_itemNo) {
+@@ -4056,6 +4111,7 @@ void dMeter2Draw_c::setItemParamX(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::setItemParamY(u8 i_itemNo) {
@@ -6519,7 +6605,7 @@ index 39712be3cc..fd53a0709d 100644
      if (g_drawHIO.mButtonDebug[1]) {
          mItemParams[SELECT_Y_e].pos_x = g_drawHIO.mButtonYItemPosX;
          mItemParams[SELECT_Y_e].pos_y = g_drawHIO.mButtonYItemPosY;
-@@ -4135,6 +4190,7 @@ void dMeter2Draw_c::setItemParamY(u8 i_itemNo) {
+@@ -4135,6 +4191,7 @@ void dMeter2Draw_c::setItemParamY(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::setItemParamZ(u8 i_itemNo) {
@@ -6527,7 +6613,7 @@ index 39712be3cc..fd53a0709d 100644
      if (g_drawHIO.mButtonDebug[2]) {
          mItemParams[SELECT_Z_e].pos_x = g_drawHIO.field_0x1cc;
          mItemParams[SELECT_Z_e].pos_y = g_drawHIO.field_0x1d0;
-@@ -4214,6 +4270,7 @@ void dMeter2Draw_c::setItemParamZ(u8 i_itemNo) {
+@@ -4214,6 +4271,7 @@ void dMeter2Draw_c::setItemParamZ(u8 i_itemNo) {
  }
  
  void dMeter2Draw_c::setItemParamB(u8 i_itemNo) {
@@ -6535,6 +6621,30 @@ index 39712be3cc..fd53a0709d 100644
      if (g_drawHIO.mButtonDebug[3]) {
          mItemParams[3].pos_x = g_drawHIO.mButtonBItemPosX[0];
          mItemParams[3].pos_y = g_drawHIO.mButtonBItemPosY[0];
+diff --git a/src/d/d_meter2_draw_vdt.inc b/src/d/d_meter2_draw_vdt.inc
+index 2e8bb1e8d1..8fda54f747 100644
+--- a/src/d/d_meter2_draw_vdt.inc
++++ b/src/d/d_meter2_draw_vdt.inc
+@@ -500,6 +500,9 @@ void dMeter2Draw_c::presentVessel(f32 i_posX, f32 i_posY, f32 i_scale) {
+ }
+ 
+ void dMeter2Draw_c::presentButtonA(f32 i_posX, f32 i_posY, f32 i_textPosX, f32 i_textPosY, f32 i_scale) {
++#if DUSK_PLATFORM_PS3
++    ps3::buttonGlyphs::setRaised(ps3::buttonGlyphs::Raised::A, i_posY / -40.0f);
++#endif
+     mpButtonA->scale(s_button_a_scale * i_scale, s_button_a_scale * i_scale);
+     mpButtonA->paneTrans(i_posX, i_posY);
+     mpTextA->scale(s_button_a_text_scale * i_scale, s_button_a_text_scale * i_scale);
+@@ -508,6 +511,9 @@ void dMeter2Draw_c::presentButtonA(f32 i_posX, f32 i_posY, f32 i_textPosX, f32 i
+ }
+ 
+ void dMeter2Draw_c::presentButtonB(f32 i_posX, f32 i_posY, f32 i_textPosX, f32 i_textPosY, f32 i_scale) {
++#if DUSK_PLATFORM_PS3
++    ps3::buttonGlyphs::setRaised(ps3::buttonGlyphs::Raised::B, i_posY / -40.0f);
++#endif
+     const int kind = s_button_b_kind;
+     field_0x730 = s_button_b_scale * i_scale;
+     mpButtonB->scale(field_0x730 * field_0x734, field_0x730 * field_0x734);
 diff --git a/src/d/d_meter2_info.cpp b/src/d/d_meter2_info.cpp
 index 3bb9ffd..9c96d4d 100644
 --- a/src/d/d_meter2_info.cpp
@@ -6657,6 +6767,48 @@ index 222e323..4a60908 100644
              cXyz copy = actor_data->base.position;
              player->setPlayerPosAndAngle(&copy, player->current.angle.y, 0);
  #else
+diff --git a/src/d/d_name.cpp b/src/d/d_name.cpp
+index c41d90ed37..ab18e9a429 100644
+--- a/src/d/d_name.cpp
++++ b/src/d/d_name.cpp
+@@ -1589,6 +1589,11 @@ void dName_c::nameWide() {
+         pane->translate(entry.origTransX, entry.origTransY);
+     }
+ 
++#if DUSK_PLATFORM_PS3
++    constexpr f32 boxScale = 1.0f;  // dFile_select_c::fileSelectWide keeps the whole box in shape
++#else
++    const f32 boxScale = mDoGph_gInf_c::hudAspectScaleDown;
++#endif
+     switch (dusk::getSettings().game.menuScalingMode) {
+         case (dusk::MenuScaling::GameCube):
+             // Selection Cursor
+@@ -1600,21 +1605,21 @@ void dName_c::nameWide() {
+             // List of Characters Box
+             for (dusk::utils::PaneCache& entry : l_tagName) {
+                 J2DPane* pane = nameIn.NameInScr->search(entry.tag);
+-                pane->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
++                pane->scale(boxScale, 1.0f);
+             }
+             // Letters being typed
+             for (dusk::utils::PaneCache& entry : l_nameTagName) {
+                 J2DPane* pane = nameIn.NameInScr->search(entry.tag);
+-                pane->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
++                pane->scale(boxScale, 1.0f);
+             }
+             // Underscores when typing below letters
+             for (dusk::utils::PaneCache& entry : l_nameCurTagName) {
+                 J2DPane* pane = nameIn.NameInScr->search(entry.tag);
+-                pane->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
++                pane->scale(boxScale, 1.0f);
+             }
+             // Selection Cursor
+             if (mSelIcon) {
+-                mSelIcon->refreshAspectScale(mDoGph_gInf_c::hudAspectScaleUp);
++                mSelIcon->refreshAspectScale(1.0f / boxScale);
+             }
+             break;
+     }
 diff --git a/src/d/d_ovlp_fade.cpp b/src/d/d_ovlp_fade.cpp
 index a378f98..fc1a23a 100644
 --- a/src/d/d_ovlp_fade.cpp
@@ -9406,30 +9558,6 @@ index aa9fb8a163..6e69c6514d 100644
              s32 digit;
              if (score >= 10000) {
                  f32 dVar10 = (field_0x5f8[i].field_0x0.x -
-diff --git a/src/d/d_file_sel_warning.cpp b/src/d/d_file_sel_warning.cpp
-index b76998c038..ffbb3fca67 100644
---- a/src/d/d_file_sel_warning.cpp
-+++ b/src/d/d_file_sel_warning.cpp
-@@ -3,6 +3,9 @@
-  */
- 
- #include "d/dolzel.h" // IWYU pragma: keep
-+#if DUSK_PLATFORM_PS3
-+#include "../../../ps3/hud_layout.hpp"
-+#endif
- 
- #include "JSystem/J2DGraph/J2DAnmLoader.h"
- #include "JSystem/J2DGraph/J2DScreen.h"
-@@ -212,5 +215,9 @@ void dFile_warning_c::setFontColor(JUtility::TColor param_0, JUtility::TColor pa
- 
- void dDlst_FileWarn_c::draw() {
-     J2DGrafContext* graf_ctx = dComIfGp_getCurrentGrafPort();
-+#if DUSK_PLATFORM_PS3
-+    const ps3::hud::ProjectionScope hud(graf_ctx, ps3::hud::Anchor::Center);
-+#endif
-+
-     Scr->draw(0.0f, 0.0f, graf_ctx);
- }
 diff --git a/src/d/d_gameover.cpp b/src/d/d_gameover.cpp
 index 2dfd843f6f..7c014d7972 100644
 --- a/src/d/d_gameover.cpp
@@ -9488,31 +9616,75 @@ index 0ca70af9e7..855838bc35 100644
          mpInfoString->drawOutFontLocal((J2DTextBox*)mpInfoText->getPanePtr(), -1.0f);
          drawKantera();
 diff --git a/src/d/d_menu_save.cpp b/src/d/d_menu_save.cpp
-index 82107388f3..754085ca37 100644
+index 82107388f3..fea985fa2f 100644
 --- a/src/d/d_menu_save.cpp
 +++ b/src/d/d_menu_save.cpp
 @@ -1,4 +1,7 @@
  #include "d/dolzel.h" // IWYU pragma: keep
 +#if DUSK_PLATFORM_PS3
-+#include "../../../ps3/hud_layout.hpp"
++#include "../../../ps3/button_glyphs.hpp"
 +#endif
  
  #include <cstdio>
  #include <cstring>
-@@ -3198,5 +3201,13 @@ void dDlst_MenuSaveExplain_c::draw() {
- 
- 
- void dDlst_MenuSave_c::draw() {
+@@ -3062,12 +3065,35 @@ void dMenu_save_c::_draw() {
+ void dMenu_save_c::menuSaveWide() {
+     mSaveSel.Scr->scale(mDoGph_gInf_c::hudAspectScaleUp, 1.0f);
+     mSaveSel.Scr->translate(mDoGph_gInf_c::getSafeMinXF(), 0.0f);
+-
 +#if DUSK_PLATFORM_PS3
-+    using ps3::hud::Anchor;
-+    const ps3::hud::Group choices[] = {
-+        {Scr->search(MULTI_CHAR('w_no_n')), Anchor::Center, true},
-+        {Scr->search(MULTI_CHAR('w_yes_n')), Anchor::Center, true},
++    // The wall and the rails fill the screen. The boxes keep their 4:3 shape with everything in them.
++    constexpr struct {
++        u64 tag;
++        f32 left, centre;  // for panes that hang from their left edge
++    } boxes[] = {
++        {MULTI_CHAR('w_sel_00')}, {MULTI_CHAR('w_sel_01')}, {MULTI_CHAR('w_sel_02')},
++        {MULTI_CHAR('w_er_n')},   {MULTI_CHAR('w_mg_n'), -662.0f, 411.0f},
++        {MULTI_CHAR('wmenu_n'), -511.0f, 260.0f},
 +    };
-+    const ps3::hud::Scope hud(choices);
++    for (const auto& box : boxes) {
++        J2DPane* pane = mSaveSel.Scr->search(box.tag);
++        ps3::buttonGlyphs::keepShape(pane, &mDoGph_gInf_c::hudAspectScaleDown);
++        if (box.centre != 0.0f) {
++            pane->translate(box.left + box.centre * (1.0f - mDoGph_gInf_c::hudAspectScaleDown),
++                            pane->getTranslateY());
++        }
++    }
++    mSaveSel.Scr->search(MULTI_CHAR('w_mgkage'))->setBasePosition(J2DBasePosition_1);
++    // The rail itself and its shadow, which are in one group with the title's plate. The strips hang from their joint.
++    for (const u64 tag : {MULTI_CHAR('w_mg_w04'), MULTI_CHAR('w_mg_w05'), MULTI_CHAR('w_mg_w07'),
++                          MULTI_CHAR('w_mgw00'), MULTI_CHAR('w_mgw01'), MULTI_CHAR('w_mgw03'),
++                          MULTI_CHAR('w_mgkage')}) {
++        mSaveSel.Scr->search(tag)->scale(mDoGph_gInf_c::hudAspectScaleUp, 1.0f);
++    }
++#else
+     mSaveSel.Scr->search(MULTI_CHAR('t_for'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     mSaveSel.Scr->search(MULTI_CHAR('t_for1'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+ 
+-    mSaveSel.Scr->search(MULTI_CHAR('w_btn_n'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+-
+     mSaveSel.Scr->search(MULTI_CHAR('w_n_bk00'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     mSaveSel.Scr->search(MULTI_CHAR('w_n_bk01'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     mSaveSel.Scr->search(MULTI_CHAR('w_n_bk02'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+@@ -3080,6 +3106,9 @@ void dMenu_save_c::menuSaveWide() {
+     mSaveSel.Scr->search(MULTI_CHAR('f_no_t'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     mSaveSel.Scr->search(MULTI_CHAR('w_yes_t'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     mSaveSel.Scr->search(MULTI_CHAR('f_yes_t'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
 +#endif
-     Scr->draw(0.0f, 0.0f, dComIfGp_getCurrentGrafPort());
- }
++
++    mSaveSel.Scr->search(MULTI_CHAR('w_btn_n'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+ 
+     // Spirals
+     mSaveSel.Scr->search(MULTI_CHAR('w_uzu00'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+@@ -3093,7 +3122,7 @@ void dMenu_save_c::menuSaveWide() {
+     mSaveSel.Scr->search(MULTI_CHAR('w_uzu08'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     mSaveSel.Scr->search(MULTI_CHAR('w_uzu09'))->scale(mDoGph_gInf_c::hudAspectScaleDown, 1.0f);
+     
+-    #if TARGET_PC
++    #if TARGET_PC && !DUSK_PLATFORM_PS3
+     if (mSelIcon) {
+         mSelIcon->refreshAspectScale(mDoGph_gInf_c::hudAspectScaleUp);
+     }
 diff --git a/src/d/d_meter_haihai.cpp b/src/d/d_meter_haihai.cpp
 index 6eadfca9d9..b074e8ffb6 100644
 --- a/src/d/d_meter_haihai.cpp
@@ -9793,33 +9965,6 @@ index 36d4b9494f..ec4838051b 100644
      mpScreen->draw(0.0f, 0.0f, grafContext);
      mpOutFont->draw(NULL, 0.0f, 0.0f, 1.0f);
  }
-diff --git a/src/d/d_select_cursor.cpp b/src/d/d_select_cursor.cpp
-index b651c617cd..416fed69df 100644
---- a/src/d/d_select_cursor.cpp
-+++ b/src/d/d_select_cursor.cpp
-@@ -1,4 +1,7 @@
- #include "d/dolzel.h" // IWYU pragma: keep
-+#if DUSK_PLATFORM_PS3
-+#include "../../../ps3/hud_layout.hpp"
-+#endif
- 
- #include "d/d_select_cursor.h"
- #include "JSystem/J2DGraph/J2DGrafContext.h"
-@@ -274,6 +277,14 @@ void dSelect_cursor_c::draw() {
-     update();
-     J2DGrafContext* gphCtx = dComIfGp_getCurrentGrafPort();
-     gphCtx->setup2D();
-+#if DUSK_PLATFORM_PS3
-+    // File and save popups queue their cursors separately from the window.
-+    const u64 tag = mpPane ? mpPane->mInfoTag : 0;
-+    const bool popup = tag == MULTI_CHAR('w_no_n') || tag == MULTI_CHAR('w_yes_n') ||
-+                       tag == MULTI_CHAR('w_sta_n') || tag == MULTI_CHAR('w_del_n') ||
-+                       tag == MULTI_CHAR('w_cop_n');
-+    const ps3::hud::ProjectionScope hud(popup ? gphCtx : nullptr, ps3::hud::Anchor::Center);
-+#endif
-     mpScreen->draw(0.0f, 0.0f, gphCtx);
-     if (mpSelectIcon) {
-         mpSelectIcon->drawSelf(); // inline here, but not sure how to properly define it
 diff --git a/src/d/d_timer.cpp b/src/d/d_timer.cpp
 index 7e05830e67..b751a49260 100644
 --- a/src/d/d_timer.cpp

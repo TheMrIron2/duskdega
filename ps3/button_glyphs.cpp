@@ -12,7 +12,7 @@
 #include <unordered_map>
 #include <vector>
 
-extern "C" unsigned char ps3_button_glyph_data[];
+extern "C" unsigned char ps3_button_glyph_data[], ps3_button_ornament[];
 
 namespace {
 enum class Glyph {
@@ -24,8 +24,12 @@ constexpr std::size_t GlyphBytes = 32 + 4 * (64 * 64 + 32 * 32 + 16 * 16);
 // BTI headers and tile data are stored in the disc format expected by JUTTexture.
 asm(".pushsection .data.ps3_button_glyphs,\"aw\",@progbits\n"
     ".balign 32\n"
+    ".globl ps3_button_glyph_data\n"
     "ps3_button_glyph_data:\n"
     ".incbin \"" PS3_BUTTON_GLYPH_DATA "\"\n"
+    ".balign 32\n"
+    "ps3_button_ornament:\n"
+    ".incbin \"" PS3_BUTTON_ORNAMENT "\"\n"
     ".popsection\n");
 
 struct Replacement {
@@ -217,6 +221,61 @@ void arrangeTree(J2DPane* parent) {
     }
 }
 
+// The main screen's diamond, in the units of its button group ('cont_n'): the four glyphs are 29 from the middle.
+constexpr float MiddleX = -6.0f, MiddleY = 12.0f, Spread = 29.0f;
+constexpr float OrnamentSize = 128.0f; // glyphs/ornament.py
+float raisedA, raisedB;
+
+using ps3::buttonGlyphs::Placement;
+
+// `from` is where the stock layout and the game's own offsets put the middle of what the pane shows, `origin` the
+// pane's own place in that; the pane is scaled about its origin.
+constexpr Placement put(u64 tag, float toX, float toY, float scale, float fromX, float fromY, float originX, float originY,
+                        const float* raised = nullptr) {
+    return {tag, toX - scale * (fromX - originX) - originX, toY - scale * (fromY - originY) - originY, scale, raised};
+}
+
+constexpr Placement Diamond[] = {
+    put(MULTI_CHAR('abtn_n'), MiddleX, MiddleY + Spread, 0.75f, 4.0f, 10.0f, 4.0f, 10.0f, &raisedA),
+    put(MULTI_CHAR('bbtn_n'), MiddleX + Spread, MiddleY, 1.06f, -21.1f, 35.6f, -22.2f, 36.7f, &raisedB),
+    put(MULTI_CHAR('xbtn_n'), MiddleX - Spread, MiddleY, 0.97f, 43.5f, 6.0f, 41.0f, 7.0f),
+    put(MULTI_CHAR('ybtn_n'), MiddleX, MiddleY - Spread, 0.96f, -10.5f, -23.5f, -9.0f, -26.0f),
+    // The items beside their buttons: the usual offset of each is in `from`.
+    put(MULTI_CHAR('item_x_n'), -59.0f, 16.0f, 0.8f, 58.7f, 15.5f, 55.0f, 30.0f),
+    put(MULTI_CHAR('item_y_n'), -28.0f, -31.0f, 0.8f, -36.5f, -31.5f, -37.0f, -31.0f),
+    put(MULTI_CHAR('item_b_n'), 49.0f, 14.0f, 0.7f, -23.5f, 50.5f, -41.0f, 26.0f, &raisedB),
+    // What the buttons do, right-aligned: left of each button, for Circle below it.
+    {MULTI_CHAR('a_text_n'), -24.0f, 36.0f, 0.9f, &raisedA},
+    {MULTI_CHAR('b_text_n'), 80.0f, 2.0f, 0.9f, &raisedB},
+    {MULTI_CHAR('x_text_n'), -115.0f, -40.0f, 0.9f, nullptr},
+    {MULTI_CHAR('y_text_n'), 0.0f, 12.0f, 0.9f, nullptr},
+};
+
+void arrangeDiamond(J2DPane* screen) {
+    if (!screen->search(MULTI_CHAR('cont_n')) || !screen->search(MULTI_CHAR('uzu_n')) ||
+        !screen->search(MULTI_CHAR('item_b_n'))) {
+        return;
+    }
+    for (const auto& placement : Diamond) {
+        if (auto* pane = screen->search(placement.tag)) {
+            pane->mPlacement = &placement;
+        }
+    }
+    const auto* group = screen->search(MULTI_CHAR('uzu_n'));
+    auto* line = screen->search(MULTI_CHAR('wire'));
+    auto* shadow = screen->search(MULTI_CHAR('wire_s'));
+    auto* ornament = line ? asPicture(line) : nullptr;
+    auto* under = shadow ? asPicture(shadow) : nullptr;
+    if (!ornament || !under) {
+        return;
+    }
+    under->changeTexture(clear(), 0);
+    ornament->changeTexture(reinterpret_cast<ResTIMG*>(ps3_button_ornament), 0);
+    ornament->mBounds.set(0.0f, 0.0f, OrnamentSize, OrnamentSize);
+    ornament->translate(MiddleX - group->getTranslateX() - OrnamentSize * 0.5f,
+                        MiddleY - group->getTranslateY() - OrnamentSize * 0.5f);
+}
+
 constexpr u8 MaxTextures = 4;
 
 // What a style decides about a picture.
@@ -360,6 +419,7 @@ void ps3::buttonGlyphs::arrange(J2DPane* screen) {
         }
     }
     arrangeTree(screen);
+    arrangeDiamond(screen);
     for (const auto& picture : pictures) {
         remember(picture.pane, picture.stock);
     }
@@ -390,6 +450,32 @@ void ps3::buttonGlyphs::refresh(J2DPane* screen) {
         }
         refresh(child);
     }
+}
+
+void ps3::buttonGlyphs::place(const Placement& placement, float* x, float* y, float* scaleX, float* scaleY) {
+    if (placement.width) {
+        *scaleX *= *placement.width;
+        return;
+    }
+    if (!playStationStyle) {
+        return;
+    }
+    const float amount = placement.raised ? 1.0f - *placement.raised : 1.0f;
+    const float scale = std::lerp(1.0f, placement.scale, amount);
+    *x += placement.x * amount;
+    *y += placement.y * amount;
+    *scaleX *= scale;
+    *scaleY *= scale;
+}
+
+void ps3::buttonGlyphs::keepShape(J2DPane* pane, const float* width) {
+    static Placement narrow{0, 0.0f, 0.0f, 1.0f, nullptr};
+    narrow.width = width;
+    pane->mPlacement = &narrow;
+}
+
+void ps3::buttonGlyphs::setRaised(Raised button, float amount) {
+    (button == Raised::A ? raisedA : raisedB) = std::clamp(amount, 0.0f, 1.0f);
 }
 
 void ps3::buttonGlyphs::release(Looks* looks) {
