@@ -13,7 +13,7 @@ namespace {
 using ps3::hud::Anchor;
 using ps3::hud::Transform;
 
-bool integerHud = false;
+bool titleLogoQueued = false;
 std::span<const ps3::hud::Group> groups;
 const Transform* projectionTransform = nullptr;
 
@@ -51,20 +51,33 @@ Transform makeTransform(const JGeometry::TBox2<float>& view, float x, float y) {
 }
 
 bool canProject() {
-    return !projectionTransform && ps3::hud::enabled() && ps3::hud::available();
+    return !projectionTransform && ps3::hud::available();
 }
 }
 
 namespace ps3::hud {
-bool enabled() { return integerHud; }
-void setEnabled(bool value) { integerHud = value; }
-
 bool available() {
     return ps3_gx_render_height() == 1080 && dev_output_height() == 1080;
 }
 
 std::span<const Group> current() { return groups; }
 const Transform* projected() { return projectionTransform; }
+
+void queueTitleLogo() {
+    titleLogoQueued = true;
+}
+
+Transform takeTitleLogoTransform(const J2DGrafContext* graf) {
+    const bool queued = titleLogoQueued;
+    titleLogoQueued = false;
+    if (queued && available()) {
+        if (const auto* view = orthoView(graf)) {
+            return makeTransform(*view, (view->i.x + view->f.x) * 0.5f,
+                                 (view->i.y + view->f.y) * 0.5f);
+        }
+    }
+    return {};
+}
 
 Transform paneTransform(const J2DGrafContext& graf, const Group& group) {
     const auto* view = orthoView(&graf);
@@ -92,7 +105,7 @@ Transform paneTransform(const J2DGrafContext& graf, const Group& group) {
 }
 
 Scope::Scope(std::span<const Group> targets) : previous_(groups) {
-    groups = enabled() && available() && !projected() ? targets : std::span<const Group>{};
+    groups = available() && !projected() ? targets : std::span<const Group>{};
 }
 
 Scope::~Scope() {

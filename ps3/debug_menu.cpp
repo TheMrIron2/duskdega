@@ -20,7 +20,6 @@
 
 #include "app_files.hpp"
 #include "font_terminus16.h"
-#include "hud_layout.hpp"
 #include "lab.hpp"
 #include "present_trace.hpp"
 #include "replay.hpp"
@@ -456,7 +455,6 @@ enum Row {
     RowInternal,
     RowOutput,
     RowFps,
-    RowHudScale,
     RowReverb,
     RowScreenshot,
     RowPresentTrace,
@@ -473,7 +471,7 @@ enum Row {
 };
 
 constexpr const char* RowNames[] = {"Resume",      "Frame rate", "V-sync",   "Internal res", "Output res",   "FPS counter",
-                                    "HUD scale", "Reverb",     "Screenshot", "Present trace", "Tri culling", "Region", "Map", "Room",
+                                    "Reverb",     "Screenshot", "Present trace", "Tri culling", "Region", "Map", "Room",
                                     "Spawn point", "Layer",      "Warp now", "Restart game", "Exit to XMB"};
 static_assert(sizeof(RowNames) / sizeof(RowNames[0]) == RowCount, "a name for each row");
 
@@ -549,9 +547,6 @@ void rowValue(int r, char* out, size_t size) {
     case RowInternal: std::snprintf(out, size, "%s", RenderNames[renderIndex()]); break;
     case RowOutput: std::snprintf(out, size, "%up%s", outputHeight(), outputWanted ? " ..." : ""); break;
     case RowFps: std::snprintf(out, size, "%s", showFps ? "On" : "Off"); break;
-    case RowHudScale:
-        std::snprintf(out, size, "%s", !ps3::hud::enabled() ? "Original" : ps3::hud::available() ? "2x filtered" : "2x at 1080/1080");
-        break;
     case RowPresentTrace:
         std::snprintf(out, size, "%s", ps3::presentTrace::active() ? "Recording" :
                       traceGpuProfile ? "Flips + GPU" : "Flips only");
@@ -608,11 +603,9 @@ void drawMenu() {
             text(X + 128, y + 1, shown, Text);
         }
     }
-    const char* help = "X ok  O/SELECT close  L3 screenshot";
+    const char* help = "Cross OK  Circle/SELECT close  L3 screenshot";
     if (row == RowPresentTrace) {
-        help = ps3::presentTrace::active() ? "X stop and save" : "X start  Left/Right change mode";
-    } else if (row == RowHudScale) {
-        help = "HUD and dialogs at 1080/1080";
+        help = ps3::presentTrace::active() ? "Cross stops and saves" : "Cross starts  Left/Right changes mode";
     }
     text(X + 8, Y + PH - 20, help, Dim);
 }
@@ -713,7 +706,6 @@ void change(int dir) {
         break;
     }
     case RowFps: showFps = !showFps; break;
-    case RowHudScale: ps3::hud::setEnabled(!ps3::hud::enabled()); break;
     case RowPresentTrace:
         if (ps3::presentTrace::active()) {
             return;

@@ -275,7 +275,7 @@ endforeach()
 
 add_executable(dusklight_ps3_bootstrap
     bootstrap.cpp app_files.cpp debug_menu.cpp replay.cpp lab.cpp lab_link.c log_tee.c rsx_display.cpp aurora_gx_fifo.cpp gx_display_copy.cpp
-    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp hud_layout.cpp
+    os_platform.cpp pad.cpp vi.cpp gx_extra.cpp memcard.cpp present_trace.cpp thp_profile.cpp hud_layout.cpp button_glyphs.cpp
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSContext.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMessage.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src/dusk/OSMutex.cpp"
@@ -303,6 +303,10 @@ add_executable(dusklight_ps3_bootstrap
     "${AURORA_SOURCE_DIR}/lib/dolphin/gx/GXTransform.cpp"
     "${AURORA_SOURCE_DIR}/lib/dolphin/gx/GXVert.cpp")
 target_sources(dusklight_ps3_bootstrap PRIVATE "${AURORA_SOURCE_DIR}/lib/dolphin/pad/clamp.cpp")
+set(PS3_BUTTON_GLYPH_DATA "${CMAKE_CURRENT_SOURCE_DIR}/glyphs/buttons.bti")
+set_source_files_properties(button_glyphs.cpp PROPERTIES
+    COMPILE_DEFINITIONS "PS3_BUTTON_GLYPH_DATA=\"${PS3_BUTTON_GLYPH_DATA}\""
+    OBJECT_DEPENDS "${PS3_BUTTON_GLYPH_DATA}")
 target_include_directories(dusklight_ps3_bootstrap PRIVATE "${AURORA_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src"

@@ -298,11 +298,12 @@ postprocessing untouched. Preserve original sizing at 720p and with a lower
 internal resolution until a separate output-resolution UI pass exists.
 The existing 960×540 SELECT overlay already scales 2× at 1080p.
 
-SELECT → Display → HUD scale now applies 2× filtered to the gameplay HUD,
-including its counters, prompts, gauges, and minimap. Dialogs and popups
-share one transform across their window, text, icons, and choices.
-Full-screen backdrops and fades use the original projection. Console
-validation of the expanded coverage is pending.
+Console testing confirmed the expanded HUD scaling. Filtered 2× is now
+automatic at native 1080p. The Skip cutscene prompt scales around its
+authored height. The Nintendo and Dolby startup logos, the animated
+Twilight Princess logo, and the title prompt use the same rule.
+Dialogs scale their window, text, icons, and choices together.
+Full-screen backdrops and fades use the original projection.
 
 The first HUD test exposes **HUD scale** under SELECT → Display. Set both
 resolutions to 1080p and compare **Original** with **2x filtered** in the
@@ -345,14 +346,13 @@ are game-specific. Duskdega's mapping in `ps3/pad.cpp` gives the following.
 | Main / C stick | Left / right stick |
 | Start | Start |
 
-Inspect `zelda_game_image.blo` in `d_meter2_draw.cpp:119` and
-`zelda_game_image_button_info.blo` in `d_meter_button.cpp:1073`.
-The latter exposes `abtn_n`, `bbtn_n`, `xbtn_n` and `ybtn_n` pane groups.
-Identify the image children and swap only the button art, preserving alpha,
-labels, item overlays and animations. Inventory the separate options icon
-layout (`d_menu_option.cpp:190`) and inline dialogue symbols. Test tutorials,
-fishing, held buttons and multi-button prompts. Fall back to the original
-when no match exists. Use the same mapping for SELECT help.
+The PS3 build embeds mipmapped Kenney artwork as BTI textures. The
+J2D resource resolver substitutes named button art in HUD and menu
+layouts and the dialogue renderer uses the same lookup for inline icons.
+Unmatched textures, including directional animations and effects,
+keep the stock art. The SELECT help names the physical DualShock buttons.
+The remaining console checks cover tutorial text, fishing, held buttons,
+and multi-button prompts.
 
 ## 4. Antialiasing and the cost of losing scanout
 

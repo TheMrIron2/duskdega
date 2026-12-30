@@ -6476,7 +6476,7 @@ index 3bb9ffd..9c96d4d 100644
      int tex_num = 0;
  
 diff --git a/src/d/d_meter_button.cpp b/src/d/d_meter_button.cpp
-index 068fcf3b53..b9c535d62a 100644
+index 068fcf3b53..c453e437f7 100644
 --- a/src/d/d_meter_button.cpp
 +++ b/src/d/d_meter_button.cpp
 @@ -4,6 +4,9 @@
@@ -6497,7 +6497,7 @@ index 068fcf3b53..b9c535d62a 100644
      OS_REPORT("dMeterButton_c::_create\n");
      screenInitButton();
      screenInitText();
-@@ -291,11 +295,19 @@ void dMeterButton_c::draw() {
+@@ -291,11 +295,23 @@ void dMeterButton_c::draw() {
      }
  #endif
  
@@ -6506,7 +6506,11 @@ index 068fcf3b53..b9c535d62a 100644
 -        field_0x00c->draw(0.0f, 0.0f, graf_ctx);
 +    {
 +#if DUSK_PLATFORM_PS3
-+        const ps3::hud::ProjectionScope hud(graf_ctx, ps3::hud::Anchor::BottomCenter);
++        // The cutscene Start prompt sits above the other action hints.
++        // Anchor it at its own height so scaling does not pull it toward the bottom.
++        const float anchorY = mpButtonS->getAlphaRate() > 0.0f
++            ? mpButtonS->getGlobalVtxCenter(false, 0).y : FB_HEIGHT_BASE;
++        const ps3::hud::ProjectionScope hud(graf_ctx, FB_WIDTH_BASE * 0.5f, anchorY);
 +#endif
 +        mpButtonScreen->draw(0.0f, 0.0f, graf_ctx);
 +        if (field_0x00c != NULL) {
@@ -6520,7 +6524,7 @@ index 068fcf3b53..b9c535d62a 100644
      if (dMeter2Info_isFloatingMessageWakuVisible()) {
          mpScreen->draw(0.0f, 0.0f, graf_ctx);
      }
-@@ -486,6 +498,7 @@ void dMeterButton_c::draw() {
+@@ -486,6 +502,7 @@ void dMeterButton_c::draw() {
  }
  
  int dMeterButton_c::_delete() {
@@ -6528,7 +6532,7 @@ index 068fcf3b53..b9c535d62a 100644
      dMeter2Info_resetFloatingMessage();
  
      if ((!dMsgObject_isFukidashiCheck() && !dMsgObject_getMsgObjectClass()->isMidonaTalkWait()) ||
-@@ -1053,6 +1066,7 @@ bool dMeterButton_c::alphaAnimeButtonBin(u32 i_flags, bool i_drawButton) {
+@@ -1053,6 +1070,7 @@ bool dMeterButton_c::alphaAnimeButtonBin(u32 i_flags, bool i_drawButton) {
  }
  
  void dMeterButton_c::screenInitButton() {
@@ -6536,7 +6540,7 @@ index 068fcf3b53..b9c535d62a 100644
      static u64 const text_tag[] = {
          MULTI_CHAR('info_ar0'), MULTI_CHAR('info_ar1'), MULTI_CHAR('info_ar2'), MULTI_CHAR('info_ar3'), MULTI_CHAR('info_ar4'),
          MULTI_CHAR('info_ar5'), MULTI_CHAR('info_ar6'), MULTI_CHAR('info_ar7'), MULTI_CHAR('info_ar8'), MULTI_CHAR('info_ar9'),
-@@ -1472,6 +1486,7 @@ void dMeterButton_c::screenInitButton() {
+@@ -1472,6 +1490,7 @@ void dMeterButton_c::screenInitButton() {
  }
  
  void dMeterButton_c::screenInitText() {
@@ -9759,3 +9763,157 @@ index 7e05830e67..b751a49260 100644
              mpGetInScreen->draw(0.0f, 0.0f, graf_ctx);
  
              if (m_getin_info[i].pikari_frame > 0.0f) {
+diff --git a/libs/JSystem/src/JUtility/JUTResource.cpp b/libs/JSystem/src/JUtility/JUTResource.cpp
+index cc0258face..9a53ca4c49 100644
+--- a/libs/JSystem/src/JUtility/JUTResource.cpp
++++ b/libs/JSystem/src/JUtility/JUTResource.cpp
+@@ -1,4 +1,7 @@
+ #include "JSystem/JSystem.h" // IWYU pragma: keep
++#if DUSK_PLATFORM_PS3
++#include "../../../../../ps3/button_glyphs.hpp"
++#endif
+ 
+ #include "JSystem/JUtility/JUTResource.h"
+ #include "JSystem/JKernel/JKRArchive.h"
+@@ -50,5 +53,10 @@ void* JUTResReference::getResource(u32 resType, JKRArchive* archive) {
+         break;
+     }
+ 
++#if DUSK_PLATFORM_PS3
++    if (resType == 'TIMG' && res != NULL) {
++        return ps3::buttonGlyphs::replace(mName, static_cast<ResTIMG*>(res));
++    }
++#endif
+     return res;
+ }
+diff --git a/src/d/actor/d_a_title.cpp b/src/d/actor/d_a_title.cpp
+index 982bda141a..a43b2f977a 100644
+--- a/src/d/actor/d_a_title.cpp
++++ b/src/d/actor/d_a_title.cpp
+@@ -1,4 +1,7 @@
+ #include "d/dolzel_rel.h" // IWYU pragma: keep
++#if DUSK_PLATFORM_PS3
++#include "../../../../ps3/hud_layout.hpp"
++#endif
+ 
+ #include "JSystem/J2DGraph/J2DScreen.h"
+ #include "JSystem/J2DGraph/J2DTextBox.h"
+@@ -437,6 +440,9 @@ int daTitle_c::Draw() {
+     mBtk.entry(modelData);
+ 
+     IF_DUSK(dMenu_Collect3D_c::setViewPortOffsetY(0.0f));
++#if DUSK_PLATFORM_PS3
++    ps3::hud::queueTitleLogo();
++#endif
+     dComIfGd_setListItem3D();
+     mDoExt_modelUpdateDL(mpModel);
+     dComIfGd_setList();
+@@ -487,6 +493,9 @@ static int daTitle_Create(fopAc_ac_c* i_this) {
+ 
+ void dDlst_daTitle_c::draw() {
+     J2DGrafContext* ctx = dComIfGp_getCurrentGrafPort();
++#if DUSK_PLATFORM_PS3
++    const ps3::hud::ProjectionScope hud(ctx, ps3::hud::Anchor::BottomCenter);
++#endif
+     Scr->draw(0.0f, 0.0f, ctx);
+ }
+ 
+diff --git a/src/d/d_menu_collect.cpp b/src/d/d_menu_collect.cpp
+index dbb90e9b01..6ecb248ca6 100644
+--- a/src/d/d_menu_collect.cpp
++++ b/src/d/d_menu_collect.cpp
+@@ -4,6 +4,9 @@
+  */
+ 
+ #include "d/dolzel.h" // IWYU pragma: keep
++#if DUSK_PLATFORM_PS3
++#include "../../../ps3/hud_layout.hpp"
++#endif
+ 
+ #include <cstring>
+ #include <os.h>
+@@ -3076,6 +3079,11 @@ void dMenu_Collect3D_c::setupItem3D(Mtx param_0) {
+     IF_NOT_DUSK(mViewOffsetY = -100.0f);
+     Mtx44 projection;
+     C_MTXPerspective(projection, 45.0f, mDoGph_gInf_c::getAspect(), 1.0f, 100000.0f);
++#if DUSK_PLATFORM_PS3
++    const auto logo = ps3::hud::takeTitleLogoTransform(dComIfGp_getCurrentGrafPort());
++    projection[0][0] *= logo.x.scale;
++    projection[1][1] *= logo.y.scale;
++#endif
+     GXSetProjection(projection, GX_PERSPECTIVE);
+     calcViewMtx(param_0);
+ }
+diff --git a/src/d/d_msg_out_font.cpp b/src/d/d_msg_out_font.cpp
+index 9cab28a328..9f3b57413e 100644
+--- a/src/d/d_msg_out_font.cpp
++++ b/src/d/d_msg_out_font.cpp
+@@ -1,4 +1,7 @@
+ #include "d/dolzel.h" // IWYU pragma: keep
++#if DUSK_PLATFORM_PS3
++#include "../../../ps3/button_glyphs.hpp"
++#endif
+ 
+ #include "JSystem/J2DGraph/J2DTextBox.h"
+ #include "JSystem/JUtility/JUTTexture.h"
+@@ -100,6 +103,9 @@ void COutFont_c::createPane() {
+             img = (ResTIMG*)dComIfGp_getMain2DArchive()->getResource('TIMG', getBtiName(i));
+         }
+ 
++#if DUSK_PLATFORM_PS3
++        img = ps3::buttonGlyphs::replace(getBtiName(i), img);
++#endif
+         mpPane[i] = JKR_NEW J2DPicture(img);
+         switch (i) {
+         case 0:
+diff --git a/src/d/d_s_logo.cpp b/src/d/d_s_logo.cpp
+index ab9f7984bc..9e2222a854 100644
+--- a/src/d/d_s_logo.cpp
++++ b/src/d/d_s_logo.cpp
+@@ -6,6 +6,9 @@
+ #include <cstdio>
+ 
+ #include "d/dolzel.h" // IWYU pragma: keep
++#if DUSK_PLATFORM_PS3
++#include "../../../ps3/hud_layout.hpp"
++#endif
+ 
+ #include "d/d_s_logo.h"
+ #include "JSystem/JKernel/JKRAram.h"
+@@ -1328,9 +1331,26 @@ void dScnLogo_c::logoInitWii() {
+     OS_REPORT("%d mLogo01Heap->getTotalFreeSize %08x\n\x1b[m", 2344, mLogo01Heap->getTotalFreeSize());
+ }
+ #else
++#if DUSK_PLATFORM_PS3
++namespace {
++class BootLogo final : public dDlst_2D_c {
++public:
++    using dDlst_2D_c::dDlst_2D_c;
++
++    void draw() override {
++        const ps3::hud::ProjectionScope hud(dComIfGp_getCurrentGrafPort(),
++                                             mPosX + 0.5f * mSizeX, mPosY + 0.5f * mSizeY);
++        dDlst_2D_c::draw();
++    }
++};
++}
++#else
++using BootLogo = dDlst_2D_c;
++#endif
++
+ void dScnLogo_c::logoInitGC() {
+     ResTIMG* nintendoImg = (ResTIMG*)dComIfG_getObjectRes(LOGO_ARC, 4);
+-    mNintendoLogo = JKR_NEW dDlst_2D_c(nintendoImg, 117, 154, 376, 104, 255);
++    mNintendoLogo = JKR_NEW BootLogo(nintendoImg, 117, 154, 376, 104, 255);
+ #if VERSION == VERSION_GCN_JPN
+     mNintendoLogo->getPicture()->setWhite(JUtility::TColor(0, 70, 255, 255));
+ #else
+@@ -1338,7 +1358,7 @@ void dScnLogo_c::logoInitGC() {
+ #endif
+ 
+     ResTIMG* dolbyImg = (ResTIMG*)dComIfG_getObjectRes(LOGO_ARC, 3);
+-    mDolbyLogo = JKR_NEW dDlst_2D_c(dolbyImg, 189, 150, 232, 112, 255);
++    mDolbyLogo = JKR_NEW BootLogo(dolbyImg, 189, 150, 232, 112, 255);
+ 
+ #if TARGET_PC
+     if (isRegionPal()) {

@@ -38,11 +38,11 @@ struct Transform {
 Transform paneTransform(const J2DGrafContext& graf, const Group& group);
 
 
-bool enabled();
-void setEnabled(bool value);
 bool available();
 std::span<const Group> current();
 const Transform* projected();
+void queueTitleLogo();
+Transform takeTitleLogoTransform(const J2DGrafContext* graf);
 
 class Scope {
 public:
