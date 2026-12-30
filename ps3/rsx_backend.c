@@ -88,6 +88,7 @@ static struct {
 } twin;
 static u32 twin_list; // the display list being drawn
 static void twin_mark(const GpState* s, const void* vp, const void* fp, int prim);
+static void twin_mark_copy(void);
 static void twin_stop(void);
 static u32 twin_skipped[2]; // copies nobody read, passes the second frame leaves out
 static void twin_frame(u32 xfb);
@@ -186,6 +187,7 @@ typedef struct TexEntry {
     // The last copy into it, when it is in the stream being recorded: its words, and whether a draw read it since.
     u32 copy_cur, copy_from, copy_to;
     bool copy_read;
+    bool shadow; // a copy of the characters' shadows (d_drawlist.cpp dDlst_shadowControl_c::imageDraw)
     u8 kind; // DEV_TEX_*
 } TexEntry;
 
@@ -3469,7 +3471,9 @@ static u32 bind_textures(const GpState* s, const TevConfig* cfg)
     for (i = 0; i < 8; i++) {
         const TexEntry* e = tex_memo[i].e;
 
-        if (used[i] && e != NULL && e->efb && e->copy_cur == twin.cur) {
+        // (Not the characters' shadows: what is drawn with those is on the ground and moves with the camera. Left where it
+        // was, every second picture had them off their place: they flickered.)
+        if (used[i] && e != NULL && e->efb && !e->shadow && e->copy_cur == twin.cur) {
             draw_reads_copy = true;
         }
     }
@@ -4374,6 +4378,7 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
         memo.tex_ok = textures_bound;
     }
     memo.tex_bp = s->bp_gen;
+    twin_mark_copy();
     ps3_prof_lap(PROF_DRAW_TEX, t);
     if (trace_left != 0) {
         trace_left--;
@@ -5451,9 +5456,6 @@ static const FpEntry* copy_program(const float colmat[28], bool depth)
 // Lab: 1 = a full wait for the RSX's earlier draws before and after each copy pass (dev_barrier), 0 = none (the
 // target switch on each side already makes the next draw flush the texture cache): what the waits cost.
 volatile int ps3_opt_copybar = 0;
-// The next copy is one of the characters' shadow pictures, and waits in any case: it follows the drawing of them at once,
-// and without the wait it can be read before the last of them is in it (the shadow flickers; not on RPCS3).
-static bool copy_shadow;
 
 static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, const FpEntry* fp, bool linear,
                       bool depth, bool mean)
@@ -5496,7 +5498,7 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
         q[i].tc[1] = tc[i][1];
     }
     // The EFB is read as a texture: the draws into it must be done.
-    if (ps3_opt_copybar || copy_shadow) {
+    if (ps3_opt_copybar) {
         dev_barrier();
     }
     // A/B: no texture unit holds the destination while the copy renders into it, as Dolphin's PR 1689 (D3D).
@@ -5535,7 +5537,7 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
     bound_layout = NULL;
     dev_draw(DEV_PRIM_QUADS, 4);
     // Later draws may sample dst.
-    if (ps3_opt_copybar || copy_shadow) {
+    if (ps3_opt_copybar) {
         dev_barrier();
     }
 }
@@ -5943,6 +5945,7 @@ static void efb_copy(GpState* s)
 
                 e->frame = frame;
                 e->copy_seq++;
+                e->shadow = half && sw == sh && fmt == 5 && !depth;
                 ps3_diag.gp_site = "EFB copy: texture pass";
                 // The copy before, if nothing read it: the recorded frame jumps over it.
                 if (e->copy_to != 0 && !e->copy_read && e->copy_cur == twin.cur && dev_capturing()) {
@@ -5955,10 +5958,7 @@ static void efb_copy(GpState* s)
 
                     dev_skip_begin(&skip);
                     // GX_CTF_R8 is the map (d_map_path.cpp), read back with a palette.
-                    // (d_drawlist.cpp dDlst_shadowControl_c::imageDraw: square, RGB5A3, at half the size.)
-                    copy_shadow = half && sw == sh && fmt == 5 && !depth;
                     copy_pass(&t, sx, sy, sw, sh, fp, half, depth, !depth && (intensity || fmt != 8));
-                    copy_shadow = false;
                     e->copy_cur = twin.cur;
                     e->copy_from = skip.at;
                     e->copy_to = dev_skip_end(&skip);
@@ -6504,11 +6504,18 @@ static void twin_mark(const GpState* s, const void* vp, const void* fp, int prim
     }
     key = obj * 2654435769u ^ (u32) (uintptr_t) vp * 31u ^ (u32) (uintptr_t) fp * 17u ^ twin_list * 40503u ^ (u32) prim;
     key ^= key >> 15;
-    // TWIN_KEY_COPY: the draw reads a copy of this frame's screen.
-    key = draw_reads_copy ? key | TWIN_KEY_COPY : key & ~TWIN_KEY_COPY;
+    key &= ~TWIN_KEY_COPY; // twin_mark_copy
     r = &twin.recs[twin.cur % TWIN_STREAMS][twin.nrecs++];
     r->key = obj != 0 ? key | 0x80000000u : key & 0x7FFFFFFFu;
     r->at = dev_capture_at();
+}
+
+// The draw marked last, once its textures are bound. TWIN_KEY_COPY: it reads a copy of this frame's screen.
+static void twin_mark_copy(void)
+{
+    if (draw_reads_copy && dev_capturing() && twin.nrecs != 0 && !twin.overflow) {
+        twin.recs[twin.cur % TWIN_STREAMS][twin.nrecs - 1].key |= TWIN_KEY_COPY;
+    }
 }
 
 // GP thread, in order with the draws: the camera of this frame.
