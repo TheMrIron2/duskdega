@@ -313,6 +313,14 @@ when this draw path first runs. Capture both settings with L3 and check
 the heart rows, rupee digits and frame, and the key icon in a dungeon.
 Other resolution pairs use the original layout.
 
+The first console log confirmed the 808×448 orthographic projection and
+the HUD option at 1080/1080, but the hearts did not resize. `J2DScreen`
+passes its scissor setting into the pane traversal, and the HUD leaves
+that setting off. The corrected draw path applies geometry scaling for
+the orthographic graph and only transforms clips when scissoring is in
+use. The log reports the first transformed life and rupee/key picture
+with its before and after pixel dimensions.
+
 ## 3. Controller prompts
 
 F-Zero maps font codes to the current pad mapping in `ps3/pad/pad.c:96–127`

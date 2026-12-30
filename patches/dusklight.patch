@@ -353,7 +353,7 @@ index dd67ba2..8983b07 100644
      }
  }
 diff --git a/libs/JSystem/src/J2DGraph/J2DPane.cpp b/libs/JSystem/src/J2DGraph/J2DPane.cpp
-index 01ab0e5444..ef9cfbcc17 100644
+index 01ab0e5444..4413feea0b 100644
 --- a/libs/JSystem/src/J2DGraph/J2DPane.cpp
 +++ b/libs/JSystem/src/J2DGraph/J2DPane.cpp
 @@ -7,6 +7,10 @@
@@ -367,7 +367,7 @@ index 01ab0e5444..ef9cfbcc17 100644
  #ifndef __MWERKS__
  #include "helpers/math.h"
  #endif
-@@ -246,6 +250,42 @@ bool J2DPane::insertChild(J2DPane* p_prev, J2DPane* p_child) {
+@@ -246,6 +250,56 @@ bool J2DPane::insertChild(J2DPane* p_prev, J2DPane* p_child) {
      return result;
  }
  
@@ -403,6 +403,20 @@ index 01ab0e5444..ef9cfbcc17 100644
 +        const float edgeY = bottomRight ? std::max(y0, y1) : std::min(y0, y1);
 +        axes[axis] = ps3::hud::integerAxis(origin[axis], span[axis], pixels[axis], row[3] + edgeX + edgeY);
 +    }
++
++    static bool reported[2]{};
++    const int kind = pane->getKind();
++    if (!reported[bottomRight] && pane->mColorAlpha != 0 && (kind == 'PIC1' || kind == 'PIC2')) {
++        const auto topLeft = pane->getGlbVtx(0);
++        const auto topRight = pane->getGlbVtx(1);
++        const auto bottomLeft = pane->getGlbVtx(2);
++        const float width = std::abs(topRight.x - topLeft.x) * pixels[0] / span[0];
++        const float height = std::abs(bottomLeft.y - topLeft.y) * pixels[1] / span[1];
++        OSReport("HUD: transformed %s picture %016llx, %.1fx%.1f to %.1fx%.1f pixels\n",
++                 bottomRight ? "rupees/keys" : "life", static_cast<unsigned long long>(pane->mInfoTag),
++                 width, height, width * axes[0].scale, height * axes[1].scale);
++        reported[bottomRight] = true;
++    }
 +    return true;
 +}
 +#endif
@@ -410,7 +424,7 @@ index 01ab0e5444..ef9cfbcc17 100644
  void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGraf, bool param_4) {
      param_4 = param_4 && mVisible;
      if (p_grafCtx->getGrafType() != 1) {
-@@ -326,16 +366,40 @@ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGr
+@@ -326,16 +380,41 @@ void J2DPane::draw(f32 x, f32 y, J2DGrafContext const* p_grafCtx, bool isOrthoGr
          }
  
          JGeometry::TBox2<f32> scissorBounds(0, 0, 0, 0);
@@ -418,9 +432,10 @@ index 01ab0e5444..ef9cfbcc17 100644
 +#if DUSK_PLATFORM_PS3
 +        ps3::hud::Axis axes[2];
 +        JGeometry::TBox2<f32> hudClip;
-+        const bool scaleHud = param_4 && isOrthoGraf &&
++        // The HUD uses an orthographic projection with per-pane scissoring disabled.
++        const bool scaleHud = param_4 && p_grafCtx->getGrafType() == 1 &&
 +            hudTransform(this, *static_cast<const J2DOrthoGraph*>(p_grafCtx), axes);
-+        if (scaleHud) {
++        if (scaleHud && isOrthoGraf) {
 +            hudClip.set(axes[0].map(clip->i.x), axes[1].map(clip->i.y),
 +                        axes[0].map(clip->f.x), axes[1].map(clip->f.y));
 +            clip = &hudClip;
