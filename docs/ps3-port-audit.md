@@ -604,14 +604,32 @@ than Hyrule Field. 7.9 ms went to the level's solid stage and 4.4 of those to tw
 draws of leaves (15,032 and 10,967 vertices), which put only 0.3 and 0.2 million
 pixels on the screen. The culling SPU took lists of 8,704 vertices at most, so
 the largest foliage was never culled or sorted. Such lists go in parts now
-(`cull_split`). Two more ways leave the picture as it is, as cut-outs do not
-blend: nearest first, and in two passes, the depth with only the alpha's
-instructions (3 of 10) and then the colours. What the RSX gains from each only
-the PS3 can tell: `leaves_step` tries the four combinations in turn, a picture
-each, logs the times ("backend: leaves") and keeps the fastest. Once that is
-known the best becomes the default and the trial goes.
+(`cull_split`). The two draws, timed on the PS3 in turn:
 
-Next: that result, the final pass (2 ms) and the minimap (0.7 to 0.9 ms).
+| Way | Small list | Large list |
+| --- | --- | --- |
+| as ever | 12.84 ms | 14.81 ms |
+| nearest first | 12.78 ms | 14.64 ms |
+| depth first, then colours | 12.81 ms | 15.78 ms |
+| both | 12.84 ms | 15.64 ms |
+
+(Times from the start of the picture to the end of the draw.) So cut-outs are
+sorted like solid lists, and the second pass is gone. The path went from 18.0 to
+17.1 ms, 53 to 57 fps. Under load, leaves also keep the game's own anisotropy.
+
+**Copies for readers out of sight.** The first screen copy of a picture (1.1 ms)
+is for water and for the shimmer sprites. On the forest path the water is behind
+the hill, and by Hyrule Field's entrance no shimmer sprite puts a pixel on the
+screen, but the copy was made all the same. The pixels of its readers are counted
+now (`reader`), and after six pictures without any the copy is left out. A
+reader that comes into view uses the glow's copy of the picture before until its
+pixels are known, three pictures later. `opt copyhide 0` makes every copy again.
+In front of the twilight wall both copies have a use: the shimmer sprites read
+the first, the glow the second. RPCS3 shows the water right after turning from
+the pond and back; the gain is not yet timed on the PS3.
+
+Next: that time, the leaves (4.3 ms), the final pass (2 ms) and the minimap (0.7
+to 0.9 ms).
 
 ## 5. Custom package artwork
 

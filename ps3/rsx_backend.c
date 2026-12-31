@@ -389,14 +389,6 @@ static void stage_to(u32 stage)
 }
 // The solid draws' triangles nearest first, by the culling SPU: the RSX skips the pixels they hide.
 volatile int ps3_opt_trisort = 1;
-// Big cut-out draws (leaves): bit 0 the triangles nearest first, bit 1 in two passes, depth then colour (cutout_of). None
-// changes the picture. -1: the RSX's time decides (leaves_step).
-volatile int ps3_opt_cutout = -1;
-static struct {
-    u32 mode, n;            // of the frame being recorded: how, and the indices drawn so
-    u32 us[4], count[4];    // the trial: a picture's time by mode
-    u32 hold;               // frames until the next trial
-} leaves;
 static void stage_flip(void)
 {
     stage_to(98);
@@ -567,8 +559,6 @@ static struct {
     const VtxLayout* l;
     u8* base;
     u32 io, avail, verts, nidx;
-    const FpEntry* cut; // the first pass's program, if it goes in two (cutout_of)
-    bool cut_alpha;
 } batch;
 static u16 batch_idx[BATCH_INDICES];
 
@@ -938,104 +928,6 @@ static const FpEntry* depth_program(void)
         made = fp_build(&e, fp_end(&fp_scratch)) != NULL ? 1 : -1;
     }
     return made > 0 ? &e : NULL;
-}
-
-// Leaves of the program in fp_scratch only what its alpha needs. False when nothing would be left or the program is one this
-// does not follow (condition codes, or registers of both precisions, which share their storage).
-static bool fp_alpha_only(FpProg* p)
-{
-    u8 live[64];
-    int i, k, n = 0;
-    const u32 kind = p->n > 0 ? p->w[p->n - 1][0] >> 7 & 1 : 0;
-    static u8 keep[FP_MAXI];
-
-    if (p->n == 0 || p->depth) {
-        return false;
-    }
-    memset(live, 0, sizeof(live));
-    live[0] = 8;
-    for (i = p->n - 1; i >= 0; i--) {
-        u32* w = p->w[i];
-        const int op = (int) (w[0] >> 24 & 63), dst = (int) (w[0] >> 1 & 63);
-        const u32 mask = w[0] >> 9 & 15, need = mask & live[dst];
-        const bool lanes = op == FOP_MOV || op == FOP_MUL || op == FOP_ADD || op == FOP_MAD || op == FOP_MIN || op == FOP_MAX;
-        const int ns = op == FOP_MAD ? 3 : op == FOP_MOV || op == FOP_TEX || op == FOP_TXP ? 1 : 2;
-
-        if (!lanes && op != FOP_TEX && op != FOP_TXP) {
-            return false;
-        }
-        if ((w[0] >> 7 & 1) != kind) {
-            return false;
-        }
-        keep[i] = need != 0;
-        if (need == 0) {
-            continue;
-        }
-        w[0] = (w[0] & ~(15u << 9)) | need << 9;
-        live[dst] &= (u8) ~need;
-        for (k = 0; k < ns; k++) {
-            const u32 src = w[1 + k];
-            int c;
-
-            if ((src & 3) != 0) {
-                continue;
-            }
-            if ((src >> 8 & 1) != kind) {
-                return false;
-            }
-            for (c = 0; c < 4; c++) {
-                if (!lanes || (need >> c & 1)) {
-                    live[src >> 2 & 63] |= (u8) (1u << (src >> (9 + 2 * c) & 3));
-                }
-            }
-        }
-    }
-    for (i = 0; i < p->n; i++) {
-        if (keep[i]) {
-            memmove(p->w[n], p->w[i], sizeof(p->w[0]));
-            p->kc[n++] = p->kc[i];
-        }
-    }
-    if (n == 0) {
-        return false;
-    }
-    for (i = 0; i < n; i++) {
-        p->w[i][0] = (p->w[i][0] & ~1u) | (i == n - 1);
-    }
-    p->n = n;
-    return true;
-}
-
-// The first pass of a cut-out draw (cutout_of): the draw's own program without its colours, for the alpha test. NULL when
-// that is not much shorter.
-static struct {
-    const FpEntry* f;
-    u32 hash;
-    s8 made; // 1 yes, -1 not worth it
-    FpEntry e;
-} cut_fps[32];
-
-static const FpEntry* cutout_program(const FpEntry* f)
-{
-    u32 i;
-
-    for (i = 0; i < 32 && cut_fps[i].f != NULL; i++) {
-        if (cut_fps[i].f == f && cut_fps[i].hash == f->hash) {
-            return cut_fps[i].made > 0 ? &cut_fps[i].e : NULL;
-        }
-    }
-    if (i == 32) {
-        return NULL;
-    }
-    cut_fps[i].f = f;
-    cut_fps[i].hash = f->hash;
-    cut_fps[i].made = -1;
-    if (f->words >= 8 * 4 && f->cfg.atest == 0 && tev_gen(&f->cfg, &fp_scratch) > 0 && fp_alpha_only(&fp_scratch) &&
-        (u32) fp_scratch.n * 8 <= f->words && fp_build(&cut_fps[i].e, fp_scratch.n) != NULL) {
-        cut_fps[i].made = 1;
-        ps3_log("backend: cut-out program of %u words can go in two passes, %d instructions first\n", f->words, fp_scratch.n);
-    }
-    return cut_fps[i].made > 0 ? &cut_fps[i].e : NULL;
 }
 
 // TEV
@@ -3635,10 +3527,13 @@ static bool draw_reads_copy;
 static int draw_aniso(const GpState* s)
 {
     const bool soft = (s->bp[0x41] & 1) && !((s->bp[0x40] >> 4) & 1);
+    // Cut out by the alpha test: leaves, whose sheets hide most of what is drawn of them.
+    const u32 at = s->bp[0xF3];
+    const bool cut = ((at >> 16) & 7) != 7 || ((at >> 19) & 7) != 7;
 
     // Under load the game's own for those, and SOFT_ANISO for the rest.
     if (load.level != 0 && ps3_opt_aniso > SOFT_ANISO) {
-        return soft ? 1 : SOFT_ANISO;
+        return soft || cut ? 1 : SOFT_ANISO;
     }
     return soft && ps3_opt_aniso > SOFT_ANISO ? SOFT_ANISO : ps3_opt_aniso;
 }
@@ -3938,47 +3833,6 @@ static void before_rsx_draw(void)
     frame_draws++;
 }
 
-// Leaves: thousands of crossed sheets that the alpha test cuts out. The test comes after the pixel program, so the RSX
-// shades every sheet behind the leaves too. Such a draw can go twice: first the depth alone, with a program that only makes
-// the alpha; then the colours of just the pixels in front. The first pass's program, or NULL for one pass.
-#define CUTOUT_MIN 600
-static bool cutout_alpha(const GpState* s)
-{
-    return ((s->bp[0x41] >> 4) & 1) && efb_has_alpha(s);
-}
-
-static const FpEntry* cutout_of(const GpState* s, u32 nidx)
-{
-    const u32 z = s->bp[0x40], c = s->bp[0x41], at = s->bp[0xF3];
-
-    if (nidx < CUTOUT_MIN || memo.f == NULL || (s->bp[0x7F] & 0xFF) > 1) {
-        return NULL;
-    }
-    // Nearer or equal wins and writes its depth; not mixed; an alpha test.
-    if ((z & 0x1F) != 0x17 || (c & 3) != 0 || (c & (1u << 11)) || !(c & 8) || (((at >> 16) & 7) == 7 && ((at >> 19) & 7) == 7)) {
-        return NULL;
-    }
-    leaves.n += nidx;
-    return (leaves.mode & 2) != 0 ? cutout_program(memo.f) : NULL;
-}
-
-static void cutout_first(const FpEntry* cut)
-{
-    use_fp(cut);
-    dev_color_mask(false, false);
-}
-
-static void cutout_second(bool alpha)
-{
-    use_fp(memo.f);
-    dev_color_mask(true, alpha);
-    // "Nearer or equal" again, not "equal": the RSX skips no hidden pixel by that. The clear texels of the sheet in front
-    // are nearer than the depth behind them, so the alpha test stays; without a depth write it costs no early rejection.
-    dev_depth(true, DEV_FUNC_NEVER + 3, false);
-    // The next draw sets its state again.
-    memo.state_ok = false;
-}
-
 // The depth of field's blur (GXPs3Mark 5 .. 6, m_Do_graphic.cpp drawDepth2): one full-screen draw whose alpha comes
 // from its depth texture on unit 0, and a pixel it does not pass changes nothing. The same draw onto a corner the size
 // of that texture (one pixel a texel), nothing written, passes pixels when any part of the screen is far enough; when it
@@ -4087,13 +3941,7 @@ static void batch_flush(void)
     dev_ring_commit(at + batch.nidx * 2);
     bind_attribs(batch.l, batch.io);
     before_rsx_draw();
-    if (batch.cut != NULL && batch.nidx >= CUTOUT_MIN) {
-        cutout_first(batch.cut);
-        dev_draw_indexed(batch.family, batch.io + at, batch.nidx);
-        stats.rsx_draws++;
-        cutout_second(batch.cut_alpha);
-    }
-    dof = batch.cut == NULL && dof_query();
+    dof = dof_query();
     if (dof) {
         dev_draw_indexed(batch.family, batch.io + at, batch.nidx);
         dof_after_query();
@@ -4119,8 +3967,6 @@ static bool batch_open(const GpState* s, const VtxLayout* l, int vat, u32 count,
     batch.l = l;
     batch.verts = 0;
     batch.nidx = 0;
-    batch.cut = family == DEV_PRIM_TRIANGLES ? cutout_of(s, CUTOUT_MIN) : NULL;
-    batch.cut_alpha = cutout_alpha(s);
     return true;
 }
 
@@ -4334,7 +4180,6 @@ static void draw_lit_direct(const GpState* s, const VtxLayout* l, int prim, u32 
 // A draw too large for a batch, as it is.
 static void draw_direct(const GpState* s, const VtxLayout* l, int prim, u32 count, const u8* data)
 {
-    const FpEntry* cut;
     u32 io;
     u8* out = dev_ring_alloc(count * l->out_size, &io);
     uint64_t path_t = ps3_prof_now();
@@ -4346,12 +4191,6 @@ static void draw_direct(const GpState* s, const VtxLayout* l, int prim, u32 coun
     VTX_PATH(1, path_t, count);
     bind_attribs(l, io);
     before_rsx_draw();
-    if (prim == GP_TRIANGLES && (cut = cutout_of(s, count)) != NULL) {
-        cutout_first(cut);
-        dev_draw(prim_type(prim), count);
-        stats.rsx_draws++;
-        cutout_second(cutout_alpha(s));
-    }
     dev_draw(prim_type(prim), count);
     stats.rsx_draws++;
     after_rsx_draw(false);
@@ -4398,6 +4237,72 @@ static u32 tex_offsets(const GpState* s, int prim)
 }
 
 static bool copy_waiting; // some copy of the screen waits for its first reader
+
+// Who reads the first copy of a picture (water, heat haze) is often behind a hill or beside the view, and the copy takes
+// 1.1 ms all the same. So the pixels of its readers are counted, and after a few pictures without any the copy is left
+// out. The glow's copy of the picture before is in the same place: when a reader comes into view it reads that, until
+// its pixels are known three pictures later. (Longer, and the water would bend what it bent before.)
+volatile int ps3_opt_copyhide = 1;
+#define READER_SLOT 608 // stamp slots 608..655 (the in-between picture's 864..911)
+#define READER_RUNS 6
+#define READER_CALM 6
+static struct {
+    u32 frame;          // of the first copy
+    TexEntry* e;        // it, while only its readers can come
+    bool open;          // the last draw read it
+    u8 runs[4];         // readers in a row, by frame
+    bool unsure[4];
+    u32 calm;           // pictures in a row with readers and no pixel of theirs
+    u32 made;           // the last frame whose glow left its copy in e
+    u32 left;           // copies left out, for the log
+} reader;
+
+static void reader_close(void)
+{
+    if (reader.open) {
+        const u32 f = reader.frame % 4;
+
+        dev_stamp(READER_SLOT + (f * READER_RUNS + reader.runs[f] - 1u) * 2 + 1);
+        reader.open = false;
+    }
+}
+
+// The first copy of a picture is due.
+static void reader_begin(TexEntry* e, u32 now)
+{
+    const u32 then = (now - 3) % 4, f = now % 4;
+    u32 i, seen = 0;
+
+    for (i = 0; i < reader.runs[then]; i++) {
+        const u32 at = READER_SLOT + (then * READER_RUNS + i) * 2;
+
+        seen |= dev_stamp_pixels(at + 1) ^ dev_stamp_pixels(at);
+    }
+    reader.calm = reader.runs[then] != 0 && seen == 0 && !reader.unsure[then] ? reader.calm + 1 : 0;
+    reader.frame = now;
+    reader.e = e;
+    reader.open = false;
+    reader.runs[f] = 0;
+    reader.unsure[f] = false;
+    dev_pixel_count_start();
+}
+
+// After a draw's setup: whether it reads the copy.
+static void reader_draw(const GpState* s, bool reads)
+{
+    const u32 f = reader.frame % 4;
+
+    if (!reads) {
+        reader_close();
+    } else if (!reader.open) {
+        if (reader.runs[f] == READER_RUNS || !(s->bp[0x40] & 1)) {
+            reader.unsure[f] = true; // no slot left, or no depth test: the RSX counts nothing
+            return;
+        }
+        dev_stamp(READER_SLOT + (f * READER_RUNS + reader.runs[f]++) * 2);
+        reader.open = true;
+    }
+}
 static void copy_late(TexEntry* e);
 
 static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uint64_t* t)
@@ -4650,10 +4555,23 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
     if (copy_waiting) {
         for (i = 0; i < 8; i++) {
             if (((memo.tex_used >> i) & 1) && tex_memo[i].e != NULL && tex_memo[i].e->late_fp != NULL) {
+                if (ps3_opt_copyhide && tex_memo[i].e == reader.e && reader.calm >= READER_CALM && reader.made + 1 == reader.frame) {
+                    reader.e->late_fp = NULL;
+                    reader.left++;
+                    continue;
+                }
                 copy_late(tex_memo[i].e);
                 return draw_setup(s, prim, vat, count, t);
             }
         }
+    }
+    if (reader.e != NULL) {
+        bool reads = false;
+
+        for (i = 0; i < 8; i++) {
+            reads |= ((memo.tex_used >> i) & 1) && tex_memo[i].e == reader.e;
+        }
+        reader_draw(s, reads);
     }
     twin_mark_copy();
     ps3_prof_lap(PROF_DRAW_TEX, t);
@@ -4687,7 +4605,7 @@ static void draw(GpState* s, int prim, int vat, u32 count, const u8* data)
 
             batch_flush();
             if (!memo.state_ok) {
-                apply_state(s); // a cut-out draw left its second pass's
+                apply_state(s);
             }
             if (!batch_open(s, bl, vat, count, family, nidx) || !batch_add(s, prim, count, data, nidx)) {
                 stats.dropped_draws++;
@@ -4979,8 +4897,8 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
         return 0;
     }
     for (part = 0; part < e->cull_parts; part++) {
-        // Solid: tested against the depth (nearer wins) and written to it, not mixed. Cut-outs: as leaves.mode says.
-        const u32 z = s->bp[0x40], c = s->bp[0x41], at = s->bp[0xF3];
+        // Solid or cut out: tested against the depth (nearer wins) and written to it, not mixed.
+        const u32 z = s->bp[0x40], c = s->bp[0x41];
         const u32 from = e->cull_part[part].from, end = e->cull_part[part].idx_end;
 
         // Twice the queue's length: a slot is never written while its job may still be read.
@@ -4994,8 +4912,7 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
         j->face = face;
         memcpy(j->m, m, sizeof(m));
         j->twin = two;
-        j->sort = ps3_opt_trisort && (z & 0x11) == 0x11 && ((z >> 1) & 7) == 3 && (c & 3) == 0 &&
-                  ((((at >> 16) & 7) == 7 && ((at >> 19) & 7) == 7) || (leaves.mode & 1) != 0);
+        j->sort = ps3_opt_trisort && (z & 0x11) == 0x11 && ((z >> 1) & 7) == 3 && (c & 3) == 0;
         if (two) {
             memcpy(j->m2, m2, sizeof(m2));
         }
@@ -5645,14 +5562,7 @@ static bool call_list(GpState* s, u32 paddr, const u8* list, u32 size, u32* draw
     before_rsx_draw();
     {
         const u32 culled = cull_draw(s, e), at = culled != 0 ? culled : (vc_mem_off + e->off + e->idx_at) | DEV_LOCAL;
-        const FpEntry* const cut = e->family == DEV_PRIM_TRIANGLES ? cutout_of(s, e->nidx) : NULL;
 
-        if (cut != NULL) {
-            cutout_first(cut);
-            dev_draw_indexed(e->family, at, e->nidx);
-            stats.rsx_draws++;
-            cutout_second(cutout_alpha(s));
-        }
         dev_draw_indexed(e->family, at, e->nidx);
     }
     stats.rsx_draws++;
@@ -6567,7 +6477,14 @@ static void efb_copy(GpState* s)
                 }
                 e->copy_stage = (u8) (s->bp[0x7E] & 0x7F);
                 e->late_fp = NULL;
+                if (reader.e != NULL) {
+                    reader_close();
+                    reader.e = NULL;
+                }
                 if (later && half && !depth && ((v >> 11) & 1) == 0) {
+                    if (reader.frame != gx_frame && dw == 304) {
+                        reader_begin(e, gx_frame);
+                    }
                     e->late_fp = fp;
                     e->late[0] = (u16) sx;
                     e->late[1] = (u16) sy;
@@ -6602,6 +6519,7 @@ static void efb_copy(GpState* s)
                         }
                         screen_copy->copy_read = true;
                         half_of = screen_copy;
+                        reader.made = gx_frame;
                     }
                     dev_skip_begin(&skip);
                     // GX_CTF_R8 is the map (d_map_path.cpp), read back with a palette.
@@ -7898,51 +7816,9 @@ static void load_single(void)
 // is past a frame; and, uncapped, whether a frame may have a second picture in between: three have to fit in a game frame.
 #define PACE_STAMP 520
 static u32 pace_frame, pace_read, pace_pics[4];
-static struct { uint64_t end; u32 samples, level, leaves, leaves_n; } pace_of[4]; // end: what the last stamp's slot held before
+static struct { uint64_t end; u32 samples, level; } pace_of[4]; // end: what the last stamp's slot held before
 static u32 pace_pic_us; // smoothed; 0 not known
 static int pace_two;
-
-// How to draw leaves: the four ways in turn, a picture each, and then the fastest for two minutes. What hides a pixel
-// early on the RSX, and what that saves, only its own time tells.
-#define LEAVES_LEAST 6000 // indices a frame, or it says nothing about leaves
-#define LEAVES_TRIAL 100  // pictures' times for each way
-static void leaves_step(u32 us, u32 mode, u32 n)
-{
-    u32 i, best = 0;
-
-    if (ps3_opt_cutout >= 0 || n < LEAVES_LEAST) {
-        return;
-    }
-    if (leaves.hold != 0) {
-        leaves.hold--;
-        return;
-    }
-    leaves.us[mode] += us;
-    leaves.count[mode]++;
-    for (i = 0; i < 4; i++) {
-        if (leaves.count[i] < LEAVES_TRIAL) {
-            return;
-        }
-    }
-    for (i = 0; i < 4; i++) {
-        leaves.us[i] /= leaves.count[i];
-        best = leaves.us[i] < leaves.us[best] ? i : best;
-    }
-    ps3_log("backend: leaves (%u indices now): a picture as ever %u us, sorted %u, in two passes %u, both %u: takes %u\n", n,
-            leaves.us[0], leaves.us[1], leaves.us[2], leaves.us[3], best);
-    memset(&leaves, 0, sizeof(leaves));
-    leaves.mode = best;
-    leaves.hold = 3600;
-}
-
-// The next frame's recording begins.
-static void leaves_next(void)
-{
-    static const u8 turn[4] = { 1, 3, 0, 2 };
-
-    leaves.n = 0;
-    leaves.mode = ps3_opt_cutout >= 0 ? (u32) ps3_opt_cutout & 3 : leaves.hold != 0 ? leaves.mode : turn[leaves.mode];
-}
 
 static void pace_measure(void)
 {
@@ -7967,7 +7843,6 @@ static void pace_measure(void)
         sum /= pace_pics[f];
         pace_pic_us = pace_pic_us == 0 ? sum : (pace_pic_us * 3 + sum) / 4;
         load_step(sum, pace_of[f].samples, pace_of[f].level);
-        leaves_step(sum, pace_of[f].leaves, pace_of[f].leaves_n);
     }
     pace_pics[pace_frame % 4] = 0;
     // Uncapped: as many pictures as the RSX has room for. A 33.3 ms frame holds 2 (60 a second) or 3 (90); in
@@ -7993,8 +7868,6 @@ static void pace_stamp(bool end)
         if (end) {
             pace_of[f].end = dev_stamp_read(PACE_STAMP + f * 6 + pace_pics[f] * 2 + 1);
             pace_of[f].samples = aa.on ? aa.samples : 1;
-            pace_of[f].leaves = leaves.mode;
-            pace_of[f].leaves_n = leaves.n;
             pace_of[f].level = pace_level;
         }
         dev_stamp(PACE_STAMP + f * 6 + pace_pics[f] * 2 + end);
@@ -8126,7 +7999,6 @@ static void twin_frame(u32 xfb)
     }
     after_present();
     twin.recording = true;
-    leaves_next();
     ps3_tl('G', "twin done");
     {
         uint64_t t1 = ps3_prof_now();
@@ -8150,6 +8022,10 @@ static void twin_frame(u32 xfb)
                 (u32) (twin_us[3] / 9576), dev_ring_used >> 10, twin_skipped[0] / 120, twin_skipped[1] / 120);
         twin_skipped[0] = twin_skipped[1] = 0;
         copy_log();
+        if (reader.left != 0) {
+            ps3_log("backend: %u screen copies left out in 120 frames: nothing that reads them was in view\n", reader.left);
+            reader.left = 0;
+        }
         memset(twin_us, 0, sizeof(twin_us));
         if (load.frames != 0) {
             ps3_log("backend: load: RSX %u us a picture, most %u, %u of %u frames over 16.6 ms; samples %u (4 in %u frames), "
