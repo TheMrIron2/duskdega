@@ -149,7 +149,7 @@ index 635da97..8a4216c 100644
      ps_mutex_unlock(&lock);
  }
 diff --git a/ps3/gx/fpgen.c b/ps3/gx/fpgen.c
-index f585561..8890825 100644
+index f585561..b00aa88 100644
 --- a/ps3/gx/fpgen.c
 +++ b/ps3/gx/fpgen.c
 @@ -341,10 +341,719 @@ void fp_tex_t(FpProg* p, int dst, int src, int unit)
@@ -403,7 +403,7 @@ index f585561..8890825 100644
 +
 +bool fp_scale_last(FpProg* p, int src, int dst, int mask, float scale, bool sat)
 +{
-+    u32* w, bits = scale == 1.0f ? 0 : scale == 2.0f ? 1 : scale == 4.0f ? 2 : scale == 0.5f ? 5 : 8;
++    u32* w, bits = scale == 1.0f ? 0 : scale == 2.0f ? 1 : scale == 4.0f ? 2 : scale == 8.0f ? 3 : scale == 0.5f ? 5 : 8;
 +
 +    if (!s_peephole || s_text || p->err || p->n == 0 || bits == 8) {
 +        return false;
@@ -873,7 +873,7 @@ index f585561..8890825 100644
          p->w[p->n - 1][0] |= 1;
      }
 diff --git a/ps3/gx/fpgen.h b/ps3/gx/fpgen.h
-index b773e2d..c01e305 100644
+index b773e2d..5d590b0 100644
 --- a/ps3/gx/fpgen.h
 +++ b/ps3/gx/fpgen.h
 @@ -56,6 +56,10 @@ typedef struct FpProg {
@@ -891,7 +891,7 @@ index b773e2d..c01e305 100644
  void fp_txp(FpProg* p, int dst, int texcoord, int unit);
  // The texture at temp src.xy.
  void fp_tex_t(FpProg* p, int dst, int src, int unit);
-+// The last instruction, which wrote temp src, writes dst instead, its result times 1, 2, 4 or 0.5 (and saturated):
++// The last instruction, which wrote temp src, writes dst instead, its result times 1, 2, 4, 8 or 0.5 (and saturated):
 +// the RSX scales any result for free. False when it cannot (the caller multiplies).
 +bool fp_scale_last(FpProg* p, int src, int dst, int mask, float scale, bool sat);
 +// Off: the program as generated, without the peephole passes (A/B, tests).
@@ -1119,7 +1119,7 @@ index 1290155..63b4041 100644
  
  // A/B: the GP thread below the main thread (1100), so the other port threads' wakeups take the GP's hardware
 diff --git a/ps3/gx/rsxdev.h b/ps3/gx/rsxdev.h
-index 605fbf2..700200a 100644
+index 605fbf2..31ba4ce 100644
 --- a/ps3/gx/rsxdev.h
 +++ b/ps3/gx/rsxdev.h
 @@ -45,17 +45,22 @@ typedef struct DevTarget {
@@ -1146,16 +1146,18 @@ index 605fbf2..700200a 100644
  } DevTexture;
  
  bool dev_init(void);
-@@ -77,6 +82,8 @@ void dev_depth(bool test, uint32_t func, bool write);
+@@ -77,6 +82,10 @@ void dev_depth(bool test, uint32_t func, bool write);
  // Moves later polygons by units of the smallest depth step (negative: nearer); 0 turns the offset off.
  void dev_depth_bias(float units);
  void dev_blend(bool enable, uint16_t src, uint16_t dst, uint16_t eq);
 +void dev_blend_layer(void);
++// The RSX's fog for a GX fog type (tevgen.h FOG_*, not FOG_NONE): what the programs of TevConfig.fog_vtx 2 read.
++void dev_fog(int type);
 +void dev_blend_over(void);
  void dev_alpha_test(bool enable, uint32_t func, uint8_t ref);
  void dev_color_mask(bool rgb, bool alpha);
  // cull_cw: cull the primitives that are clockwise on the screen; cull_ccw the others.
-@@ -91,7 +98,8 @@ void dev_vertex_program(const uint32_t (*ucode)[4], uint32_t n, uint32_t start,
+@@ -91,7 +100,8 @@ void dev_vertex_program(const uint32_t (*ucode)[4], uint32_t n, uint32_t start,
                          uint32_t output_mask, uint32_t regs);
  void dev_vp_constants(uint32_t first, uint32_t count, const float* v);
  // texcoords4: texcoords read with more than two components. depth: the program writes the depth in R1.z.
@@ -1165,7 +1167,7 @@ index 605fbf2..700200a 100644
  // NULL disables the unit.
  void dev_texture(int unit, const DevTexture* t);
  // An attribute at offset (IO, or local with DEV_LOCAL); count 0 disables it.
-@@ -150,6 +158,40 @@ void dev_set_flush_hook(void (*fn)(void));
+@@ -150,6 +160,40 @@ void dev_set_flush_hook(void (*fn)(void));
  void dev_flush(void);
  // Waits until the RSX has run everything queued so far.
  void dev_finish(void);
@@ -1206,7 +1208,7 @@ index 605fbf2..700200a 100644
  // The present pass's programs: position and texcoord 0 as they are, the texel as it is (the backend builds them).
  void dev_set_present_programs(const uint32_t (*vp)[4], uint32_t vp_n, uint32_t vp_inputs, uint32_t vp_outputs,
                                uint32_t fp_offset, uint32_t fp_regs, uint16_t fp_texcoords);
-@@ -159,11 +201,53 @@ typedef struct DevOverlay {
+@@ -159,11 +203,53 @@ typedef struct DevOverlay {
      const uint32_t* pixels;
      uint16_t w, h;
      uint32_t serial;
@@ -1260,7 +1262,7 @@ index 605fbf2..700200a 100644
  // fn runs on each vertical blank of the display, on a system thread. Call after dev_init.
  void dev_set_vblank(void (*fn)(void));
  // The flips, the RSX's GET and PUT and the fence labels, as text (step 3 diagnostics).
-@@ -182,4 +266,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
+@@ -182,4 +268,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
  uint32_t dev_debug_raster(void* out, uint32_t size);
  #endif
  
@@ -1277,18 +1279,21 @@ index 605fbf2..700200a 100644
 +
  #endif
 diff --git a/ps3/gx/rsxdev_cell.c b/ps3/gx/rsxdev_cell.c
-index 46d83dd..e1abcff 100644
+index 46d83dd..4de42cf 100644
 --- a/ps3/gx/rsxdev_cell.c
 +++ b/ps3/gx/rsxdev_cell.c
-@@ -3,6 +3,7 @@
+@@ -1,8 +1,10 @@
+ // The device layer on the RSX through PSL1GHT. Init, display and flip as DolphinPS3's RSXDevice and RSXPresenter,
+ // which run on hardware.
  #include "rsxdev.h"
++#include "tevgen.h"
  
  #include <malloc.h>
 +#include <stdlib.h>
  #include <stdio.h>
  #include <string.h>
  #include <unistd.h>
-@@ -23,6 +24,14 @@
+@@ -23,6 +25,14 @@
  // Labels below 64 belong to the system.
  #define LABEL_SYNC 200
  #define LABEL_RING 201
@@ -1303,7 +1308,7 @@ index 46d83dd..e1abcff 100644
  #define FB_COUNT 3
  #define WAIT_US 2000000
  // Unverified on hardware: the GCM front face whose triangles are clockwise on the screen (window y down).
-@@ -39,8 +48,17 @@ static u32 last_depth_offset, last_depth_pitch;
+@@ -39,8 +49,17 @@ static u32 last_depth_offset, last_depth_pitch;
  static bool cull_cw_on, cull_ccw_on;
  
  static u32 disp_w, disp_h, disp_pitch, disp_aspect;
@@ -1321,7 +1326,7 @@ index 46d83dd..e1abcff 100644
  static volatile u32 flips_done;
  static u32 flips_queued, disp_next;
  static u32 present_vp[8][4];
-@@ -58,22 +76,139 @@ s32 rsxContextCallback(gcmContextData* context, u32 count);
+@@ -58,22 +77,139 @@ s32 rsxContextCallback(gcmContextData* context, u32 count);
  static gcmContextCallback sys_callback;
  static u32 hook_opd[2];
  
@@ -1462,7 +1467,7 @@ index 46d83dd..e1abcff 100644
      context->callback = sys_callback;
      r = rsxContextCallback(context, count);
      context->callback = (gcmContextCallback) (uintptr_t) hook_opd;
-@@ -98,9 +233,31 @@ void dev_set_flush_hook(void (*fn)(void))
+@@ -98,9 +234,31 @@ void dev_set_flush_hook(void (*fn)(void))
      flush_hook = fn;
  }
  
@@ -1495,7 +1500,7 @@ index 46d83dd..e1abcff 100644
  }
  
  void dev_debug_state(char* buf, unsigned size)
-@@ -128,16 +285,19 @@ bool dev_debug_dump_stall(void)
+@@ -128,16 +286,19 @@ bool dev_debug_dump_stall(void)
      u32 get = reg->get, put = reg->put;
      bool now = false;
  
@@ -1519,7 +1524,7 @@ index 46d83dd..e1abcff 100644
                      w[i + 7], w[i + 8], w[i + 9], w[i + 10], w[i + 11], w[i + 12], w[i + 13], w[i + 14], w[i + 15]);
          }
      }
-@@ -169,6 +329,9 @@ static bool wait_label(u8 index, u32 value)
+@@ -169,6 +330,9 @@ static bool wait_label(u8 index, u32 value)
          if (waited > WAIT_US) {
              ps3_diag.gp_wait = 0;
              ps3_log("rsxdev: label %u not at %u after 2 s (it is %u)\n", index, value, *label);
@@ -1529,7 +1534,7 @@ index 46d83dd..e1abcff 100644
              return false;
          }
          usleep(30);
-@@ -198,8 +361,166 @@ void dev_local_free(void* ptr)
+@@ -198,8 +362,166 @@ void dev_local_free(void* ptr)
      }
  }
  
@@ -1696,7 +1701,7 @@ index 46d83dd..e1abcff 100644
      volatile u32* d = dst;
      const u32* s = src;
      u32 i;
-@@ -209,6 +530,7 @@ void dev_write_local(void* dst, const void* src, u32 size)
+@@ -209,6 +531,7 @@ void dev_write_local(void* dst, const void* src, u32 size)
      }
  }
  
@@ -1704,7 +1709,7 @@ index 46d83dd..e1abcff 100644
  void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
  {
      const u32 seg = RING_SIZE / RING_SEGMENTS;
-@@ -225,6 +547,11 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
+@@ -225,6 +548,11 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
          rsxSetWriteBackendLabel(ctx, LABEL_RING, ++ring_value);
          flush();
          ring_fence[ring_seg] = ring_value;
@@ -1716,7 +1721,7 @@ index 46d83dd..e1abcff 100644
          if (ring_fence[next] != 0) {
              wait_label(LABEL_RING, ring_fence[next]);
          }
-@@ -240,6 +567,7 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
+@@ -240,6 +568,7 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
  void dev_ring_commit(u32 size)
  {
      ring_pos += size;
@@ -1724,7 +1729,7 @@ index 46d83dd..e1abcff 100644
  }
  
  void* dev_ring_alloc(u32 size, u32* io_offset)
-@@ -254,7 +582,7 @@ void* dev_ring_alloc(u32 size, u32* io_offset)
+@@ -254,7 +583,7 @@ void* dev_ring_alloc(u32 size, u32* io_offset)
  }
  
  static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth_offset, u32 depth_pitch, u32 w,
@@ -1733,7 +1738,7 @@ index 46d83dd..e1abcff 100644
  {
      gcmSurface sf;
      int i;
-@@ -274,10 +602,12 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
+@@ -274,10 +603,12 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
      sf.depthOffset = depth_offset;
      sf.depthPitch = depth_pitch;
      sf.type = GCM_SURFACE_TYPE_LINEAR;
@@ -1747,7 +1752,7 @@ index 46d83dd..e1abcff 100644
      for (i = 0; i < 8; i++) {
          rsxSetViewportClip(ctx, (u8) i, (u16) w, (u16) h);
      }
-@@ -287,38 +617,98 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
+@@ -287,38 +618,84 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
  
  void dev_target(const DevTarget* t)
  {
@@ -1763,20 +1768,6 @@ index 46d83dd..e1abcff 100644
 +                t->height, t->samples);
      rsxSetShadeModel(ctx, GCM_SHADE_MODEL_SMOOTH);
 -    rsxSetZMinMaxControl(ctx, GCM_FALSE, GCM_TRUE, GCM_FALSE);
-+    // The fog interpolant's y is then its x clamped to 0..1, for nothing: factor = p1 * x + p0 - 1 (xfgen.h XF_FOG_OUT).
-+    if (ctx->current + 4 <= ctx->end || rsxContextCallback(ctx, 4) == 0) {
-+        const union {
-+            float f;
-+            u32 u;
-+        } unit = { 1.0f };
-+        u32* p = ctx->current;
-+
-+        *p++ = 3u << 18 | 0x08CC; // NV40 fog mode, then p0 and p1
-+        *p++ = GCM_FOG_MODE_LINEAR;
-+        *p++ = unit.u;
-+        *p++ = unit.u;
-+        ctx->current = p;
-+    }
 +    // The GameCube cuts what lies past the far plane (and before the near one). Clamped instead, it was drawn at the
 +    // far plane: Hyrule Field's twilight beasts that wait high in the sky showed as black shapes (2026-12-17).
 +    // dev_far_clip 0: the old way (lab A/B).
@@ -1848,7 +1839,7 @@ index 46d83dd..e1abcff 100644
  void dev_depth_bias(float units)
  {
      if (units == 0.0f) {
-@@ -338,6 +728,23 @@ void dev_blend(bool enable, u16 src, u16 dst, u16 eq)
+@@ -338,6 +715,23 @@ void dev_blend(bool enable, u16 src, u16 dst, u16 eq)
      }
  }
  
@@ -1872,7 +1863,7 @@ index 46d83dd..e1abcff 100644
  void dev_alpha_test(bool enable, u32 func, u8 ref)
  {
      rsxSetAlphaTestEnable(ctx, enable ? GCM_TRUE : GCM_FALSE);
-@@ -350,6 +757,7 @@ void dev_color_mask(bool rgb, bool alpha)
+@@ -350,6 +744,7 @@ void dev_color_mask(bool rgb, bool alpha)
  {
      u32 mask = (rgb ? GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B : 0) | (alpha ? GCM_COLOR_MASK_A : 0);
  
@@ -1880,7 +1871,7 @@ index 46d83dd..e1abcff 100644
      rsxSetColorMask(ctx, mask);
  }
  
-@@ -374,12 +782,14 @@ void dev_point_size(float size)
+@@ -374,12 +769,14 @@ void dev_point_size(float size)
      rsxSetPointSize(ctx, size < 1.0f ? 1.0f : size);
  }
  
@@ -1899,7 +1890,7 @@ index 46d83dd..e1abcff 100644
          rsxSetPointSpriteControl(ctx, on ? GCM_TRUE : GCM_FALSE, GCM_POINT_SPRITE_RMODE_ZERO,
                                   on ? GCM_POINT_SPRITE_TEX9 : 0);
      }
-@@ -387,20 +797,19 @@ void dev_point_sprite(bool on)
+@@ -387,20 +784,19 @@ void dev_point_sprite(bool on)
  
  void dev_line_width(float width)
  {
@@ -1922,7 +1913,7 @@ index 46d83dd..e1abcff 100644
  }
  
  void dev_vertex_program(const u32 (*ucode)[4], u32 n, u32 start, u32 input_mask, u32 output_mask, u32 regs)
-@@ -422,43 +831,71 @@ void dev_vp_constants(u32 first, u32 count, const float* v)
+@@ -422,43 +818,71 @@ void dev_vp_constants(u32 first, u32 count, const float* v)
      rsxLoadVertexProgramParameterBlock(ctx, first, count, v);
  }
  
@@ -2004,7 +1995,7 @@ index 46d83dd..e1abcff 100644
      g.width = t->width;
      g.height = t->height;
      g.depth = 1;
-@@ -468,9 +905,9 @@ void dev_texture(int unit, const DevTexture* t)
+@@ -468,9 +892,9 @@ void dev_texture(int unit, const DevTexture* t)
      rsxLoadTexture(ctx, (u8) unit, &g);
      // LODs in 4.8 fixed point. One level keeps DolphinPS3's 0 to 12, proven on hardware: max_lod 0 can show nothing.
      if (t->levels <= 1) {
@@ -2016,7 +2007,7 @@ index 46d83dd..e1abcff 100644
      }
      rsxTextureFilter(ctx, (u8) unit, (u16) (t->lod_bias & 0x1FFF), t->min_filter, t->mag_filter,
                       GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-@@ -522,6 +959,7 @@ void dev_attribs(const u32 format[16], const u32 offset[16], u32 base, u32 enabl
+@@ -522,6 +946,7 @@ void dev_attribs(const u32 format[16], const u32 offset[16], u32 base, u32 enabl
  
  void dev_draw(u32 prim, u32 count)
  {
@@ -2024,7 +2015,7 @@ index 46d83dd..e1abcff 100644
      // The ring is reused: the vertex cache must not keep old data at these offsets.
      rsxInvalidateVertexCache(ctx);
      rsxDrawVertexArray(ctx, prim, 0, count);
-@@ -529,6 +967,7 @@ void dev_draw(u32 prim, u32 count)
+@@ -529,6 +954,7 @@ void dev_draw(u32 prim, u32 count)
  
  void dev_draw_indexed(u32 prim, u32 offset, u32 count)
  {
@@ -2032,7 +2023,7 @@ index 46d83dd..e1abcff 100644
      // rsxDrawIndexArray writes 0x1714 once; the full invalidate (0x1710, then 0x1714 three times) as dev_draw.
      rsxInvalidateVertexCache(ctx);
      rsxDrawIndexArray(ctx, (u8) prim, offset & ~DEV_LOCAL, count, GCM_INDEX_TYPE_16B,
-@@ -561,11 +1000,288 @@ void dev_flush(void)
+@@ -561,11 +987,318 @@ void dev_flush(void)
  
  void dev_finish(void)
  {
@@ -2139,8 +2130,38 @@ index 46d83dd..e1abcff 100644
 +
 +// Everything kept here about the RSX's state is unknown from now on: the next calls send it again. A captured frame
 +// starts like this, as its commands run twice and after different ones.
++static int fog_last = -1;
++
++// The fog interpolant's y from its x (the GX fog factor before the curve and the clamp, xfgen.h XF_FOG_OUT), clamped
++// to 0..1. The RSX makes it for nothing: linear p1 * x + p0 - 1, exponential 2^(16 * (p1 * x + p0 - 1.5)).
++void dev_fog(int type)
++{
++    // GX: FOG_EXP 1 - 2^(-8x), of which y is the power; FOG_REV_EXP 2^(-8(1 - x)); FOG_REV_EXP2 has y = 1 - x.
++    const bool curve = type == FOG_EXP || type == FOG_REV_EXP;
++    const int kind = curve || type == FOG_REV_EXP2 ? type : FOG_LINEAR;
++    union {
++        float f;
++        u32 u;
++    } p0, p1;
++
++    if (kind == fog_last || (ctx->current + 4 > ctx->end && rsxContextCallback(ctx, 4) != 0)) {
++        return;
++    }
++    fog_last = kind;
++    p0.f = kind == FOG_EXP ? 1.5f : kind == FOG_REV_EXP2 ? 2.0f : 1.0f;
++    p1.f = kind == FOG_EXP ? -0.5f : kind == FOG_REV_EXP ? 0.5f : kind == FOG_REV_EXP2 ? -1.0f : 1.0f;
++    u32* p = ctx->current;
++
++    *p++ = 3u << 18 | 0x08CC; // NV40 fog mode, then p0 and p1
++    *p++ = curve ? GCM_FOG_MODE_EXP : GCM_FOG_MODE_LINEAR;
++    *p++ = p0.u;
++    *p++ = p1.u;
++    ctx->current = p;
++}
++
 +void dev_state_forget(void)
 +{
++    fog_last = -1;
 +    sprite_last = uncovered_last = -1;
 +    line_last = 0;
 +    attr_valid = false;
@@ -2321,7 +2342,7 @@ index 46d83dd..e1abcff 100644
  static bool init_display(void)
  {
      videoState state;
-@@ -578,22 +1294,30 @@ static bool init_display(void)
+@@ -578,22 +1311,30 @@ static bool init_display(void)
          ps3_log("rsxdev: videoGetState failed\n");
          return false;
      }
@@ -2355,7 +2376,7 @@ index 46d83dd..e1abcff 100644
      for (i = 0; i < FB_COUNT; i++) {
          disp_mem[i] = dev_local_alloc(64, disp_pitch * disp_h, &disp_off[i]);
          if (disp_mem[i] == NULL) {
-@@ -601,12 +1325,14 @@ static bool init_display(void)
+@@ -601,12 +1342,14 @@ static bool init_display(void)
          }
          gcmSetDisplayBuffer((u8) i, disp_off[i], disp_pitch, disp_w, disp_h);
      }
@@ -2372,7 +2393,7 @@ index 46d83dd..e1abcff 100644
          rsxSetScissor(ctx, 0, 0, (u16) disp_w, (u16) disp_h);
          rsxSetColorMask(ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
          rsxSetClearColor(ctx, 0xFF000000);
-@@ -624,6 +1350,199 @@ static bool init_display(void)
+@@ -624,6 +1367,199 @@ static bool init_display(void)
      return true;
  }
  
@@ -2572,7 +2593,7 @@ index 46d83dd..e1abcff 100644
  bool dev_init(void)
  {
      host = memalign(1 << 20, HOST_SIZE);
-@@ -687,7 +1606,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
+@@ -687,7 +1623,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
  }
  
  // Two copies in local memory, used in turn: the RSX may still read the one the last present drew.
@@ -2582,7 +2603,7 @@ index 46d83dd..e1abcff 100644
  static void* overlay_mem[2];
  static u32 overlay_off[2], overlay_serial;
  static int overlay_cur;
-@@ -704,7 +1624,7 @@ static void present_overlay(const DevOverlay* o)
+@@ -704,7 +1641,7 @@ static void present_overlay(const DevOverlay* o)
          return;
      }
      size = (u32) o->w * o->h * 4;
@@ -2591,7 +2612,7 @@ index 46d83dd..e1abcff 100644
          return;
      }
      if (overlay_mem[0] == NULL) {
-@@ -728,16 +1648,223 @@ static void present_overlay(const DevOverlay* o)
+@@ -728,16 +1665,223 @@ static void present_overlay(const DevOverlay* o)
      t.height = o->h;
      t.levels = 1;
      t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
@@ -2816,7 +2837,7 @@ index 46d83dd..e1abcff 100644
      float tv_aspect = disp_aspect == VIDEO_ASPECT_16_9 ? 16.0f / 9.0f : 4.0f / 3.0f;
      float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      // A picture wider than the TV keeps the full width and loses height.
-@@ -751,20 +1878,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -751,20 +1895,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      uint64_t t0;
      int i;
  
@@ -2879,7 +2900,7 @@ index 46d83dd..e1abcff 100644
      dev_depth(false, GCM_NEVER + 7, false);
      dev_blend(false, GCM_ONE, GCM_ZERO, GCM_FUNC_ADD);
      dev_alpha_test(false, 0, 0);
-@@ -783,13 +1943,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -783,13 +1960,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      }
      dev_vertex_program((const u32(*)[4]) present_vp, present_vp_n, DEV_VP_SLOTS, present_vp_in, present_vp_out,
                         1);
@@ -2922,7 +2943,7 @@ index 46d83dd..e1abcff 100644
      // The flip runs gcm's state reset.
      attr_valid = false;
      flush();
-@@ -803,7 +1989,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -803,7 +2006,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
          dev_debug_dump("display", flips_queued, disp_mem[b], disp_pitch, disp_w, disp_h);
      }
  #endif
@@ -2934,7 +2955,7 @@ index 46d83dd..e1abcff 100644
  
  #ifdef PS3_DUMP_FRAMES
 diff --git a/ps3/gx/tevgen.c b/ps3/gx/tevgen.c
-index 9b227d6..3bc0570 100644
+index 9b227d6..d5680e1 100644
 --- a/ps3/gx/tevgen.c
 +++ b/ps3/gx/tevgen.c
 @@ -2,6 +2,7 @@
@@ -2973,7 +2994,7 @@ index 9b227d6..3bc0570 100644
          return;
      }
      if (c.is_const) {
-@@ -282,11 +290,32 @@ u32 tev_konst_read(const TevConfig* cfg)
+@@ -282,11 +290,49 @@ u32 tev_konst_read(const TevConfig* cfg)
  
  // The fog factor into R10.x, then PREV.rgb toward the fog colour. As Dolphin's PixelShaderGen, in float.
  // depth: the window depth in 0..1.
@@ -2992,13 +3013,30 @@ index 9b227d6..3bc0570 100644
 +        fm = 8;
 +        f = fp_t(RT_G, "w");
 +        if (cfg->fog_vtx == 2) {
-+            // Clamped already: the two instructions that use it can read it where it is.
-+            if (cfg->fog == FOG_LINEAR) {
-+                f = fp_in(FIN_FOGC, "yyyy");
-+            } else {
-+                fp_op(p, FOP_MOV, ft, fm, false, fp_in(FIN_FOGC, "yyyy"), z, z);
++            // dev_fog has set up the RSX's fog for the curve: the last instruction reads the factor where it is. Only
++            // the squares are left, as 2^(-8 * y * y).
++            f = fp_in(FIN_FOGC, "yyyy");
++            if (cfg->fog == FOG_EXP2 || cfg->fog == FOG_REV_EXP2) {
++                fp_op(p, FOP_MUL, ft, fm, false, f, fp_neg(f), z);
++                f = fp_t(RT_G, "w");
++                if (!fp_scale_last(p, ft, ft, fm, 8.0f, false)) {
++                    fp_op(p, FOP_MUL, ft, fm, false, f, fp_c(fp_const(p, 8.0f, 0.0f, 0.0f, 0.0f), "x"), z);
++                }
++                fp_op(p, FOP_EX2, ft, fm, false, f, z, z);
 +            }
-+            goto curve;
++            if (cfg->fog == FOG_EXP || cfg->fog == FOG_EXP2) {
++                // 1 - f toward the fog colour is f toward the picture's. (An instruction reads one interpolant only.)
++                if (cfg->fog == FOG_EXP) {
++                    fp_op(p, FOP_MOV, ft, fm, false, f, z, z);
++                    f = fp_t(RT_G, "w");
++                }
++                fp_op(p, FOP_ADD, RT_G, 7, false, fp_t(1, NULL), fp_neg(col), z);
++                fp_op(p, FOP_MAD, 1, 7, false, fp_t(RT_G, NULL), f, col);
++            } else {
++                fp_op(p, FOP_ADD, RT_G, 7, false, col, fp_neg(fp_t(1, NULL)), z);
++                fp_op(p, FOP_MAD, 1, 7, false, fp_t(RT_G, NULL), f, fp_t(1, NULL));
++            }
++            return;
 +        }
 +        fp_op(p, FOP_MOV, ft, fm, true, replicated(col, 3), z, z);
 +        goto curve;
@@ -3007,7 +3045,7 @@ index 9b227d6..3bc0570 100644
      if (cfg->fog_pin >= 0) {
          prm = fp_in(cfg->fog_pin, NULL);
      } else {
-@@ -300,29 +329,32 @@ static void gen_fog(const TevConfig* cfg, FpProg* p, FpSrc depth)
+@@ -300,29 +346,32 @@ static void gen_fog(const TevConfig* cfg, FpProg* p, FpSrc depth)
      // zs: the window depth as a 24-bit value.
      fp_op(p, FOP_MUL, RT_F, 1, false, depth, fp_c(k24, "x"), z);
      if (cfg->fog_ortho) {
@@ -3048,7 +3086,7 @@ index 9b227d6..3bc0570 100644
          }
      }
      fp_op(p, FOP_ADD, RT_G, 7, false, col, fp_neg(fp_t(1, NULL)), z);
-@@ -392,16 +424,1265 @@ static void tex_offset(const TevConfig* cfg, FpProg* p, const TevStage* st)
+@@ -392,16 +441,1486 @@ static void tex_offset(const TevConfig* cfg, FpProg* p, const TevStage* st)
      fp_tex_t(p, RT_TEX, RT_TC, st->tex);
  }
  
@@ -3182,6 +3220,19 @@ index 9b227d6..3bc0570 100644
 +
 +            fp_op(p, FOP_MAD, RT_IOFF, 3, false, fp_t(RT_IND + st->ind_stage, "wzwz"), fp_c(k, "xyxy"),
 +                  fp_c(k, "zwzw"));
++        } else if (r0[0] * r0[1] * r0[2] == 0.0f && r1[0] * r1[1] * r1[2] == 0.0f) {
++            // Two of the three to each: two multiply-adds, the offset in the first.
++            static const char* const from[3] = { "w", "z", "y" };
++            const int a0 = r0[0] != 0.0f ? 0 : 1, b0i = r0[2] != 0.0f ? 2 : 1, a1 = r1[0] != 0.0f ? 0 : 1,
++                      b1i = r1[2] != 0.0f ? 2 : 1;
++            const char sa[5] = { from[a0][0], from[a1][0], from[a0][0], from[a1][0], 0 };
++            const char sb[5] = { from[b0i][0], from[b1i][0], from[b0i][0], from[b1i][0], 0 };
++            const int k0 = fp_const(p, a0 != b0i ? 255.0f * r0[a0] / sw : 0.0f, a1 != b1i ? 255.0f * r1[a1] / sh : 0.0f,
++                                    c0, c1);
++            const int k1 = fp_const(p, 255.0f * r0[b0i] / sw, 255.0f * r1[b1i] / sh, 0.0f, 0.0f);
++
++            fp_op(p, FOP_MAD, RT_IOFF, 3, false, fp_t(RT_IND + st->ind_stage, sa), fp_c(k0, "xyxy"), fp_c(k0, "zwzw"));
++            fp_op(p, FOP_MAD, RT_IOFF, 3, false, fp_t(RT_IND + st->ind_stage, sb), fp_c(k1, "xyxy"), fp_t(RT_IOFF, NULL));
 +        } else {
 +            const int k0 = fp_const(p, 255.0f * r0[0] / sw, 255.0f * r0[1] / sw, 255.0f * r0[2] / sw, 0.0f);
 +            const int k1 = fp_const(p, 255.0f * r1[0] / sh, 255.0f * r1[1] / sh, 255.0f * r1[2] / sh, 0.0f);
@@ -3497,9 +3548,14 @@ index 9b227d6..3bc0570 100644
 +    Operand zero = constant(0, 0, 0, 0);
 +    bool simple = cb->bias == TB_ZERO && cb->scale == TS_1, sat = simple && cb->clamp, neg = cb->op != 0;
 +    bool d0 = lanes_are(&d, mask, 0.0f), unit = false;
++    // Half of the sum of two values within 0..1 stays there.
++    bool half = !neg && cb->bias == TB_ZERO && k_scale[cb->scale] == 0.5f && in_unit(g, &d, mask);
 +    int out = simple ? dst : RT_B, i, k;
 +    FpSrc z = fp_t(0, NULL), sa, sb, sc, sd, r;
 +
++    for (i = 0; i < 4 && d.is_const; i++) {
++        half = half && (!((mask >> i) & 1) || (d.v[i] >= 0.0f && d.v[i] <= 1.0f));
++    }
 +    // 8-bit operands: a, b and c clamp.
 +    for (i = 0; i < 3; i++) {
 +        if (!in_unit(g, abc[i], mask)) {
@@ -3627,7 +3683,7 @@ index 9b227d6..3bc0570 100644
 +        unit = unit && cb->bias == TB_ZERO && m <= 1.0f;
 +    }
 +done:
-+    unit = unit || cb->clamp;
++    unit = unit || half || cb->clamp;
 +    if (mask & 7) {
 +        g->ranged[dst - 1][0] = unit;
 +        g->input[dst - 1][0] = -1;
@@ -3638,6 +3694,66 @@ index 9b227d6..3bc0570 100644
 +    }
 +}
 +
++void tev_prune(TevConfig* cfg, bool keep_tex)
++{
++    // Bit r: the colour, or the alpha, of register r is read further on.
++    u32 live_c = 1, live_a = cfg->alpha_dead ? 0 : 1;
++    int i, k;
++
++    for (i = cfg->nstages - 1; i >= 0; i--) {
++        TevStage* st = &cfg->st[i];
++        const u8 cd = st->col.dest, ad = st->alp.dest;
++        bool texel = false;
++
++        if (!((live_c >> cd) & 1)) {
++            memset(&st->col, 0, sizeof(st->col));
++            st->col.a = st->col.b = st->col.c = st->col.d = CC_ZERO;
++            st->col.dest = cd;
++            st->kcsel = 0;
++            st->col_off = 1;
++        }
++        if (!((live_a >> ad) & 1)) {
++            memset(&st->alp, 0, sizeof(st->alp));
++            st->alp.a = st->alp.b = st->alp.c = st->alp.d = CA_ZERO;
++            st->alp.dest = ad;
++            st->kasel = 0;
++            st->alp_off = 1;
++        }
++        live_c &= ~(1u << cd);
++        live_a &= ~(1u << ad);
++        {
++            const u8 csel[4] = { st->col.a, st->col.b, st->col.c, st->col.d };
++            const u8 asel[4] = { st->alp.a, st->alp.b, st->alp.c, st->alp.d };
++
++            for (k = 0; k < 4; k++) {
++                if (csel[k] <= CC_A2) {
++                    *((csel[k] & 1) ? &live_a : &live_c) |= 1u << (csel[k] >> 1);
++                }
++                if (asel[k] <= CA_A2) {
++                    live_a |= 1u << asel[k];
++                }
++                texel |= csel[k] == CC_TEXC || csel[k] == CC_TEXA || asel[k] == CA_TEXA;
++            }
++        }
++        if (!texel && !keep_tex && !st->ind_on && st->tex >= 0) {
++            st->tex = -1;
++            st->texcoord = 0;
++            st->proj = 0;
++        }
++    }
++}
++
++// The result of a stage tev_vertex took: lanes of the interpolant lin_p.
++static void from_vertex(Gen* g, const TevConfig* cfg, int dst, int mask, bool unit)
++{
++    FpSrc z = fp_t(0, NULL);
++    const int a = mask == 8;
++
++    fp_op(g->p, FOP_MOV, dst, mask, false, fp_in(cfg->lin_p, NULL), z, z);
++    g->ranged[dst - 1][a] = unit;
++    g->input[dst - 1][a] = cfg->lin_p;
++}
++
 +static void stage_simple(Gen* g, const TevConfig* cfg, const TevStage* st)
 +{
 +    Operand c[4] = { color_in(cfg, st, st->col.a), color_in(cfg, st, st->col.b), color_in(cfg, st, st->col.c),
@@ -3645,7 +3761,7 @@ index 9b227d6..3bc0570 100644
 +    Operand a[4] = { alpha_in(cfg, st, st->alp.a), alpha_in(cfg, st, st->alp.b), alpha_in(cfg, st, st->alp.c),
 +                     alpha_in(cfg, st, st->alp.d) };
 +    Operand j[4];
-+    bool one = st->col.dest == st->alp.dest && comb_same(&st->col, &st->alp);
++    bool one = !st->alp_off && !st->col_off && !st->col_vtx && !st->alp_vtx && st->col.dest == st->alp.dest && comb_same(&st->col, &st->alp);
 +    int i;
 +
 +    for (i = 0; i < 4 && one; i++) {
@@ -3656,8 +3772,16 @@ index 9b227d6..3bc0570 100644
 +        return;
 +    }
 +    // The colour reads alphas, the alpha no colours: colour first, each into its own lanes.
-+    combine(g, &st->col, 1 + st->col.dest, 0x7, c[0], c[1], c[2], c[3]);
-+    combine(g, &st->alp, 1 + st->alp.dest, 0x8, a[0], a[1], a[2], a[3]);
++    if (st->col_vtx) {
++        from_vertex(g, cfg, 1 + st->col.dest, 0x7, (st->col_vtx & 2) != 0);
++    } else if (!st->col_off) {
++        combine(g, &st->col, 1 + st->col.dest, 0x7, c[0], c[1], c[2], c[3]);
++    }
++    if (st->alp_vtx) {
++        from_vertex(g, cfg, 1 + st->alp.dest, 0x8, (st->alp_vtx & 2) != 0);
++    } else if (!st->alp_off) {
++        combine(g, &st->alp, 1 + st->alp.dest, 0x8, a[0], a[1], a[2], a[3]);
++    }
 +}
 +
 +// ---- One texel times M plus P (Dusklight PS3) -------------------------------------------------------------------------
@@ -4045,6 +4169,102 @@ index 9b227d6..3bc0570 100644
 +    return p->n == 1 && p->t[0].n == 0 && p->t[0].k == 1.0f;
 +}
 +
++// A value of vertex colours and constants alone that takes the RSX an instruction or more a pixel.
++static bool sym_vertex(const Sym* s)
++{
++    return s->ok && !s->tex && !s->sat && s->post < 0 && s->p[0].n == 0 && s->p[1].n == 0 &&
++           (s->p[2].n + s->p[3].n >= 2 || (s->p[3].n == 1 && (s->p[3].t[0].n != 0 || s->p[3].t[0].k != 1.0f)) ||
++            (s->p[2].n == 1 && s->p[2].t[0].n >= 2));
++}
++
++bool tev_vertex(TevConfig* cfg, TevLin* lin)
++{
++    Sym reg[4][2], v[2];
++    int at[2] = { -1, -1 }, i, j, k, g;
++
++    for (i = 0; i < 4; i++) {
++        bool cu = (cfg->rin_unit >> i) & 1, au = (cfg->rin_unit >> (4 + i)) & 1;
++
++        reg[i][0] = sym_value(1.0f, 5 * (4 + i), cu ? 0.0f : -4.1f, cu ? 1.0f : 4.1f);
++        reg[i][1] = sym_value(1.0f, 5 * (4 + i) + 4, au ? 0.0f : -4.1f, au ? 1.0f : 4.1f);
++    }
++    for (i = 0; i < cfg->nstages; i++) {
++        const TevStage* st = &cfg->st[i];
++        Sym c = sym_combine(&st->col, sym_color(st, i, st->col.a, reg), sym_color(st, i, st->col.b, reg),
++                            sym_color(st, i, st->col.c, reg), sym_color(st, i, st->col.d, reg), false);
++        Sym a = sym_combine(&st->alp, sym_alpha(st, i, st->alp.a, reg), sym_alpha(st, i, st->alp.b, reg),
++                            sym_alpha(st, i, st->alp.c, reg), sym_alpha(st, i, st->alp.d, reg), true);
++
++        // The last of each: those before it, if they lead to it, go with it.
++        if (!st->col_off && sym_vertex(&c)) {
++            at[0] = i;
++            v[0] = c;
++        }
++        if (!st->alp_off && sym_vertex(&a)) {
++            at[1] = i;
++            v[1] = a;
++        }
++        reg[st->col.dest][0] = c;
++        reg[st->alp.dest][1] = a;
++    }
++    if (at[0] < 0 && at[1] < 0) {
++        return false;
++    }
++    memset(lin, 0, sizeof(*lin));
++    lin->post = -1;
++    lin->out = XF_LIN | XF_LIN_P;
++    for (g = 0; g < 2; g++) {
++        if (at[g] < 0) {
++            continue;
++        }
++        for (j = 2; j < 4; j++) {
++            for (k = 0; k < v[g].p[j].n; k++) {
++                TevTerm* t;
++
++                if (lin->n == TEV_LIN_TERMS) {
++                    return false;
++                }
++                t = &lin->t[lin->n++];
++                *t = v[g].p[j].t[k];
++                t->row = (u8) j;
++                t->alpha = (u8) g;
++                for (i = 0; i < t->n; i++) {
++                    lin->reads |= 1u << (t->f[i] / 5);
++                }
++                for (; i < 3; i++) {
++                    t->f[i] = 0;
++                }
++            }
++        }
++    }
++    lin->out |= at[0] >= 0 ? (u32) v[0].ras[1] << XF_LIN_P_RAS : 0;
++    lin->out |= at[1] >= 0 ? (u32) (v[1].ras[1] / 2) << XF_LIN_P_RASA : 0;
++    if (at[0] >= 0) {
++        TevStage* st = &cfg->st[at[0]];
++        const u8 dest = st->col.dest;
++
++        memset(&st->col, 0, sizeof(st->col));
++        st->col.a = st->col.b = st->col.c = st->col.d = CC_ZERO;
++        st->col.dest = dest;
++        st->kcsel = 0;
++        st->col_vtx = v[0].lo >= -1e-5f && v[0].hi <= 1.0f + 1e-5f ? 3 : 1;
++    }
++    if (at[1] >= 0) {
++        TevStage* st = &cfg->st[at[1]];
++        const u8 dest = st->alp.dest;
++
++        memset(&st->alp, 0, sizeof(st->alp));
++        st->alp.a = st->alp.b = st->alp.c = st->alp.d = CA_ZERO;
++        st->alp.dest = dest;
++        st->kasel = 0;
++        st->alp_vtx = v[1].lo >= -1e-5f && v[1].hi <= 1.0f + 1e-5f ? 3 : 1;
++    }
++    cfg->lin_p = 0;
++    // What only those stages read.
++    tev_prune(cfg, true);
++    return true;
++}
++
 +bool tev_lin(TevConfig* cfg, TevLin* lin)
 +{
 +    Sym reg[4][2], *v[2];
@@ -4097,7 +4317,7 @@ index 9b227d6..3bc0570 100644
 +    }
 +    one = ts != NULL;
 +    for (g = 0; g < 2; g++) {
-+        one = one && poly_is_one(&v[g]->p[0]) && v[g]->p[1].n == 0;
++        one = one && (g == 1 && cfg->alpha_dead) ? one : one && poly_is_one(&v[g]->p[0]) && v[g]->p[1].n == 0;
 +        has_m |= v[g]->p[0].n != 0 || v[g]->p[1].n != 0;
 +        has_p |= v[g]->p[2].n != 0 || v[g]->p[3].n != 0;
 +    }
@@ -4256,11 +4476,49 @@ index 9b227d6..3bc0570 100644
 +    }
 +}
 +
++// The usual pairs, a range the alpha must lie in or outside of, without counting in steps: the rounding goes into the
++// limits. 0 or 1 into RT_AT.y. False for the other pairs.
++static bool at_range(FpProg* p, u32 at)
++{
++    FpSrc z = fp_t(0, NULL), t = fp_t(RT_AT, "x");
++    const u32 logic = (at >> 22) & 3;
++    float limit[2];
++    bool up[2];
++    int i, k;
++
++    for (i = 0; i < 2; i++) {
++        const u32 c = (at >> (16 + 3 * i)) & 7;
++
++        if (c != 1 && c != 3 && c != 4 && c != 6) {
++            return false;
++        }
++        // c 4 and 6: the alpha is at least the limit; 1 and 3: below it.
++        up[i] = c >= 4;
++        limit[i] = ((float) ((at >> (8 * i)) & 0xFF) + (c == 3 || c == 4 ? 0.5f : -0.5f)) / 255.0f;
++    }
++    if (logic > 1 || up[0] == up[1] || (limit[up[0] ? 0 : 1] < limit[up[0] ? 1 : 0]) != (logic == 0)) {
++        return false;
++    }
++    {
++        const float half = 0.5f * (limit[0] - limit[1]);
++
++        k = fp_const(p, -0.5f * (limit[0] + limit[1]), half * half, 0.0f, 0.0f);
++    }
++    fp_op(p, FOP_ADD, RT_AT, 1, false, fp_t(1, "w"), fp_c(k, "x"), z);
++    fp_op(p, FOP_MUL, RT_AT, 1, false, t, t, z);
++    fp_op(p, logic == 0 ? FOP_SLT : FOP_SGE, RT_AT, 2, false, t, fp_c(k, "y"), z);
++    return true;
++}
++
 +static void gen_atest(const TevConfig* cfg, FpProg* p)
 +{
 +    FpSrc z = fp_t(0, NULL);
 +    const u32 at = cfg->atest, logic = (at >> 22) & 3;
 +    const int k = fp_const(p, 255.0f, 0.5f, 1.0f / 255.0f, 1.0f);
++
++    if (at_range(p, at)) {
++        goto pass;
++    }
 +
 +    // The alpha as the GameCube compares it: clamped, in whole steps of 1/255.
 +    fp_op(p, FOP_MOV, RT_AT, 1, true, fp_t(1, "w"), z, z);
@@ -4284,6 +4542,7 @@ index 9b227d6..3bc0570 100644
 +        }
 +        break;
 +    }
++pass:
 +    fp_op(p, FOP_MAX, 1, 8, false, fp_t(1, "w"), fp_c(k, "z"), z);
 +    fp_op(p, FOP_MUL, 1, 8, false, fp_t(1, "w"), fp_t(RT_AT, "y"), z);
 +}
@@ -4315,7 +4574,7 @@ index 9b227d6..3bc0570 100644
          if (!(read & (1u << r))) {
              continue;
          }
-@@ -412,10 +1693,15 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
+@@ -412,10 +1931,15 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
                    fp_c(fp_const(p, cfg->reg[r][0], cfg->reg[r][1], cfg->reg[r][2], cfg->reg[r][3]), NULL), z, z);
          }
      }
@@ -4333,7 +4592,7 @@ index 9b227d6..3bc0570 100644
              if (st->proj) {
                  fp_txp(p, RT_TEX, st->texcoord, st->tex);
              } else if (cfg->tco_kind != TCO_NONE && ((cfg->tco_mask >> st->texcoord) & 1)) {
-@@ -424,6 +1710,10 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
+@@ -424,6 +1948,10 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
                  fp_tex(p, RT_TEX, st->texcoord, st->tex);
              }
          }
@@ -4344,7 +4603,7 @@ index 9b227d6..3bc0570 100644
          load_operand(p, RT_A, color_in(cfg, st, st->col.a), alpha_in(cfg, st, st->alp.a), true);
          load_operand(p, RT_B, color_in(cfg, st, st->col.b), alpha_in(cfg, st, st->alp.b), true);
          load_operand(p, RT_C, color_in(cfg, st, st->col.c), alpha_in(cfg, st, st->alp.c), true);
-@@ -444,6 +1734,9 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
+@@ -444,13 +1972,16 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
              fp_op(p, FOP_MOV, 1 + st->alp.dest, 0x8, false, fp_t(RT_B, NULL), z, z);
          }
      }
@@ -4354,21 +4613,31 @@ index 9b227d6..3bc0570 100644
      if (ztex) {
          gen_ztex(cfg, p);
      }
+     if (cfg->fog != FOG_NONE) {
+         gen_fog(cfg, p, ztex ? fp_t(RT_Z, "x") : fp_in(FIN_WPOS, "z"));
+     }
+-    fp_op(p, FOP_MOV, FP_OUT, 0xF, false, fp_t(1, NULL), z, z);
++    fp_op(p, FOP_MOV, FP_OUT, cfg->alpha_dead ? 7 : 0xF, false, fp_t(1, NULL), z, z);
+     // The depth export register.
+     if (ztex && !cfg->early_depth) {
+         fp_op(p, FOP_MOV, 1, 4, false, fp_t(RT_Z, "x"), z, z);
 diff --git a/ps3/gx/tevgen.h b/ps3/gx/tevgen.h
-index 14cf3b9..6333ef0 100644
+index 14cf3b9..a0b2742 100644
 --- a/ps3/gx/tevgen.h
 +++ b/ps3/gx/tevgen.h
-@@ -40,6 +40,9 @@ typedef struct TevStage {
+@@ -40,6 +40,11 @@ typedef struct TevStage {
      u8 ras;      // RAS_*
      u8 ras_swap[4], tex_swap[4]; // source component of r, g, b, a
      u8 kcsel, kasel;             // GX_TEV_KCSEL_*, GX_TEV_KASEL_*
 +    // Dusklight PS3: the stage's indirect command (BP 0x10 + stage), unpacked. ind_mtx: 0 off, 1-3 matrix 0-2,
 +    // 5-7 dynamic S 0-2, 9-11 dynamic T 0-2. Wraps: 0 off, 1-5 at 256 >> (n - 1), 6 at 0.
 +    u8 ind_stage, ind_fmt, ind_bias, ind_mtx, ind_wrap_s, ind_wrap_t, ind_add_prev, ind_on;
++    u8 col_off, alp_off; // nothing reads the colour, or the alpha, it makes (tev_prune)
++    u8 col_vtx, alp_vtx; // 1: the vertex program makes it, on lin_p (tev_vertex); 3: and it is within 0..1
  } TevStage;
  
  // Cached by its bytes: clear it with memset before filling it. An input id below 0 means the value is in the
-@@ -50,14 +53,37 @@ typedef struct TevConfig {
+@@ -50,14 +55,39 @@ typedef struct TevConfig {
      u8 fog_ortho; // orthographic projection
      s8 kin[4];    // FP input of K0-K3, as (r, g, b, a)
      s8 rin[4];    // FP input of the start value of PREV, REG0, REG1, REG2
@@ -4376,7 +4645,8 @@ index 14cf3b9..6333ef0 100644
      s8 fog_pin;   // FP input of (A * 2^24, B magnitude, 2^-B shift, C), or of (A / 2^24, 0, 0, C) when orthographic
      s8 fog_cin;   // FP input of the fog colour
 +    u8 fog_vtx;   // the linear fog factor, not yet clamped, comes from the vertex program in fog_cin's w. 2: it comes
-+                  // clamped, from the RSX's own fog (y of the fog interpolant)
++                  // clamped, from the RSX's own fog (y of the fog interpolant), which has made the curve of FOG_EXP
++                  // and FOG_REV_EXP and the 1 - x of FOG_REV_EXP2 as well (dev_fog)
      u8 ztex_op;   // ZT_*
      u8 ztex_type; // ZTT_*
      u8 early_depth; // BP 0x43 bit 6: z textures affect fog, but not the depth buffer
@@ -4390,6 +4660,7 @@ index 14cf3b9..6333ef0 100644
 +    s8 lin_post;   // the alpha is then multiplied by component lin_post_c of this interpolant, -1: not
 +    u8 lin_post_c;
 +    u8 lin_swz[4]; // the texel's components
++    u8 alpha_dead; // the draw uses the result's alpha for nothing
      TevStage st[16];
 +    // Dusklight PS3, indirect texturing: the indirect stages (texture unit, texcoord, the texcoord's scale), the three
 +    // matrices as rows (x: m0 m1 m2 times 2^scale, y: the same) with the dynamic matrices' 2^scale / 256 in w, and
@@ -4406,7 +4677,7 @@ index 14cf3b9..6333ef0 100644
      float kval[4][4];
      float reg[4][4];
      float fog_param[4];
-@@ -66,12 +92,38 @@ typedef struct TevConfig {
+@@ -66,12 +96,44 @@ typedef struct TevConfig {
      float tco;       // the offset, in texture widths
  } TevConfig;
  
@@ -4438,6 +4709,12 @@ index 14cf3b9..6333ef0 100644
  u32 tev_konst_read(const TevConfig* cfg);
  // Builds the fragment program; returns its slot count, or -1.
  int tev_gen(const TevConfig* cfg, FpProg* p);
++// Takes out the colours and alphas nothing reads (overwritten first, or the last alpha of all with alpha_dead) and,
++// without keep_tex, the texels. Before tev_regs_read and tev_konst_read, which then leave out what only those read.
++void tev_prune(TevConfig* cfg, bool keep_tex);
++// For materials tev_lin refuses: the last colour and the last alpha that vertex colours and constants alone make come
++// from the vertex program, on the interpolant lin_p (the caller sets it), as P of tev_lin. False: there are none.
++bool tev_vertex(TevConfig* cfg, TevLin* lin);
 +// The shortest form of each stage (the default), or every stage written out in full (A/B).
 +void tev_set_simplify(bool on);
 +// Dusklight PS3: the short form of the common indirect stage (default on).
@@ -5450,10 +5727,20 @@ index 7fc68a7..aae2f5d 100644
  {
      uint64_t t;
 diff --git a/ps3/tests/prog_test.c b/ps3/tests/prog_test.c
-index 62d65b5..5452ebc 100644
+index 62d65b5..90a5188 100644
 --- a/ps3/tests/prog_test.c
 +++ b/ps3/tests/prog_test.c
-@@ -85,12 +85,24 @@ static void xf_case(int n)
+@@ -38,6 +38,9 @@ static bool close(float a, float b, float tol)
+ }
+ 
+ static int xf_fail, tev_fail, ztex_fail;
++// The GameCube clamps the factor before the curve: FOG_REV_EXP ends at 2^-8 and FOG_EXP at 1 - 2^-8. The RSX's go on
++// to 0 and 1.
++static float fog_tail;
+ 
+ static void xf_case(int n)
+ {
+@@ -85,12 +88,24 @@ static void xf_case(int n)
          }
      }
      key.tev_first = key.numtexgens;
@@ -5478,7 +5765,7 @@ index 62d65b5..5452ebc 100644
      for (i = 0; i < C_COUNT; i++) {
          for (k = 0; k < 4; k++) {
              c[i][k] = frand(-1.0f, 1.0f);
-@@ -127,6 +139,16 @@ static void xf_case(int n)
+@@ -127,6 +142,16 @@ static void xf_case(int n)
              c[C_DQ + i][k] = 1.0f / (float) (1 << (rnd() % 8));
          }
      }
@@ -5495,7 +5782,7 @@ index 62d65b5..5452ebc 100644
      c[C_MIDX][0] = (float) (3 * (rnd() % 10));
      for (k = 1; k < 4; k++) {
          c[C_MIDX][k] = (float) (30 + 3 * (rnd() % 10));
-@@ -180,6 +202,10 @@ static void xf_case(int n)
+@@ -180,6 +205,10 @@ static void xf_case(int n)
                  ok = false;
              }
          }
@@ -5506,7 +5793,7 @@ index 62d65b5..5452ebc 100644
          if (!ok) {
              if (xf_fail < 10) {
                  printf("xf case %d component %d: pos %g/%g col0 %g/%g col1 %g/%g tc0 %g/%g (attrs %x chans %d "
-@@ -202,6 +228,10 @@ static void sample(void* user, int unit, const float coord[4], float out[4])
+@@ -202,9 +231,13 @@ static void sample(void* user, int unit, const float coord[4], float out[4])
      memcpy(out, ((Texels*) user)->tex[unit], 16);
  }
  
@@ -5516,8 +5803,12 @@ index 62d65b5..5452ebc 100644
 +
  static void tev_case(int n)
  {
-     TevConfig cfg;
-@@ -217,6 +247,17 @@ static void tev_case(int n)
+-    TevConfig cfg;
++    TevConfig cfg, was;
+     Texels tx;
+     float in[16][4], ras[2][4], out[4], ref[4], depth;
+     int i, k, words, slot = 0;
+@@ -217,6 +250,17 @@ static void tev_case(int n)
              cfg.kval[i][k] = frand(0.0f, 1.0f);
              cfg.reg[i][k] = frand(-0.5f, 1.5f);
          }
@@ -5535,7 +5826,7 @@ index 62d65b5..5452ebc 100644
          cfg.kin[i] = -1;
          cfg.rin[i] = -1;
          if ((rnd() & 1) && slot < 7) {
-@@ -246,7 +287,7 @@ static void tev_case(int n)
+@@ -246,7 +290,7 @@ static void tev_case(int n)
              cb[j]->clamp = rnd() & 1;
              cb[j]->dest = (u8) (rnd() % 4);
          }
@@ -5544,32 +5835,52 @@ index 62d65b5..5452ebc 100644
          st->texcoord = (u8) (rnd() % 2);
          st->ras = (u8) (rnd() % 3);
          for (k = 0; k < 4; k++) {
-@@ -278,6 +319,13 @@ static void tev_case(int n)
+@@ -278,6 +322,22 @@ static void tev_case(int n)
              memcpy(in[FIN_TC0 + slot++], cfg.fog_color, 16);
          }
      }
 +    depth = frand(0.0f, 0.9f);
++    fog_tail = 0.0f;
 +    if (cfg.fog != FOG_NONE && cfg.fog_cin >= 0 && (n & 1)) {
 +        float zs = depth * 16777216.0f, *f = cfg.fog_param;
 +
-+        cfg.fog_vtx = 1;
-+        in[cfg.fog_cin][3] = cfg.fog_ortho ? zs * f[0] - f[3] : f[0] / (f[1] - zs * f[2]) - f[3];
++        float x = cfg.fog_ortho ? zs * f[0] - f[3] : f[0] / (f[1] - zs * f[2]) - f[3];
++
++        cfg.fog_vtx = 1 + (n >> 1 & 1);
++        in[cfg.fog_cin][3] = x;
++        fog_tail = cfg.fog_vtx == 2 && ((cfg.fog == FOG_REV_EXP && x < 0.0f) || (cfg.fog == FOG_EXP && x > 1.0f)) ? 1.0f / 256.0f : 0.0f;
++        // As dev_fog sets the RSX up.
++        x = cfg.fog == FOG_EXP ? exp2f(16.0f * (-0.5f * x + 1.5f - 1.5f)) :
++            cfg.fog == FOG_REV_EXP ? exp2f(16.0f * (0.5f * x + 1.0f - 1.5f)) :
++            cfg.fog == FOG_REV_EXP2 ? 1.0f - x : x;
++        in[FIN_FOGC][1] = x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
 +    }
      for (i = 0; i < 2; i++) {
          for (k = 0; k < 4; k++) {
              ras[i][k] = frand(0.0f, 1.0f);
-@@ -289,7 +337,6 @@ static void tev_case(int n)
+@@ -289,8 +349,12 @@ static void tev_case(int n)
              tx.tex[i][k] = frand(0.0f, 1.0f);
          }
      }
 -    depth = frand(0.0f, 0.9f);
      in[FIN_WPOS][2] = depth;
++    was = cfg;
++    if (n % 3) {
++        cfg.alpha_dead = n % 3 == 2;
++        tev_prune(&cfg, false);
++    }
      if (tev_gen(&cfg, &fp) < 0) {
          printf("tev case %d: generation failed (error %d)\n", n, fp.err);
-@@ -299,8 +346,13 @@ static void tev_case(int n)
+         tev_fail++;
+@@ -298,9 +362,17 @@ static void tev_case(int n)
+     }
      words = fp_ucode(&fp, ucode, 8192);
      fp_run(ucode, words, (const float(*)[4]) in, sample, &tx, out, NULL);
-     tev_ref(&cfg, (const float(*)[4]) ras, (const float(*)[4]) tx.tex, depth, ref);
+-    tev_ref(&cfg, (const float(*)[4]) ras, (const float(*)[4]) tx.tex, depth, ref);
++    tev_ref(&was, (const float(*)[4]) ras, (const float(*)[4]) tx.tex, depth, ref);
++    if (cfg.alpha_dead) {
++        out[3] = ref[3];
++    }
 +    regs_sum += fp_num_regs(&fp);
 +    instr_sum += fp.n;
      for (k = 0; k < 4; k++) {
@@ -5577,17 +5888,19 @@ index 62d65b5..5452ebc 100644
 +        float e = fabsf(out[k] - ref[k]) / (fabsf(ref[k]) > 1.0f ? fabsf(ref[k]) : 1.0f);
 +
 +        err_hist[e < 0.0005f ? 0 : e < 0.00196f ? 1 : e < 0.004f ? 2 : e < 0.01f ? 3 : 4]++;
-+        if (!(e <= tev_tol)) {
++        if (!(e <= tev_tol + fog_tail * (2.0f + fabsf(ref[k])))) {
              if (tev_fail < 10) {
                  printf("tev case %d component %d: %g, reference %g (%d stages, fog %d)\n", n, k, out[k], ref[k],
                         cfg.nstages, cfg.fog);
-@@ -311,6 +363,153 @@ static void tev_case(int n)
+@@ -311,6 +383,176 @@ static void tev_case(int n)
      }
  }
  
 +// Stages of the kinds materials have: those tev_lin takes must give the reference's colour.
++static int vtx_done, vtx_before, vtx_after;
 +static void lin_case(int n)
 +{
++    bool vertex = false;
 +    static const u8 csel[] = { CC_CPREV, CC_C0, CC_C1, CC_A0, CC_TEXC, CC_TEXA, CC_RASC, CC_RASA, CC_ONE, CC_KONST, CC_ZERO,
 +                               CC_ZERO, CC_ZERO, CC_CPREV, CC_APREV, CC_HALF };
 +    static const u8 asel[] = { CA_APREV, CA_A0, CA_A1, CA_TEXA, CA_RASA, CA_KONST, CA_ZERO, CA_ZERO, CA_APREV };
@@ -5653,10 +5966,13 @@ index 62d65b5..5452ebc 100644
 +        memcpy(in[FIN_TC0 + 7], cfg.fog_color, 16);
 +    }
 +    depth = frand(0.0f, 0.9f);
++    fog_tail = 0.0f;
 +    if (cfg.fog != FOG_NONE) {
 +        float f = cfg.fog_param[0] / (cfg.fog_param[1] - depth * 16777216.0f * cfg.fog_param[2]) - cfg.fog_param[3];
 +
 +        in[FIN_FOGC][0] = f;
++        fog_tail = cfg.fog == FOG_REV_EXP && f < 0.0f ? 1.0f / 256.0f : 0.0f;
++        f = cfg.fog == FOG_REV_EXP ? exp2f(-8.0f * (1.0f - f)) : f;
 +        in[FIN_FOGC][1] = f < 0.0f ? 0.0f : f > 1.0f ? 1.0f : f;
 +    }
 +    for (i = 0; i < 2; i++) {
@@ -5675,9 +5991,16 @@ index 62d65b5..5452ebc 100644
 +            printf("lin case %d: refused but changed\n", n);
 +            lin_fail++;
 +        }
-+        return;
++        cfg.alpha_dead = n & 1;
++        tev_prune(&cfg, false);
++        was = cfg;
++        if (!tev_vertex(&cfg, &lin)) {
++            return;
++        }
++        vertex = true;
 +    }
-+    lin_done++;
++    lin_done += !vertex;
++    vtx_done += vertex;
 +    memcpy(vals, cfg.kval, sizeof(cfg.kval));
 +    memcpy(vals[4], cfg.reg, sizeof(cfg.reg));
 +    for (i = 0; i < 8; i++) {
@@ -5702,8 +6025,11 @@ index 62d65b5..5452ebc 100644
 +            }
 +        }
 +    }
-+    cfg.lin_m = cfg.lin_m >= 0 ? FIN_TC0 + 4 : -1;
++    cfg.lin_m = cfg.lin_m >= 0 && !vertex ? FIN_TC0 + 4 : -1;
 +    cfg.lin_p = cfg.lin_p >= 0 ? FIN_TC0 + 5 : -1;
++    if (vertex) {
++        cfg.lin_post = -1;
++    }
 +    if (cfg.lin_post >= 0) {
 +        cfg.lin_post = FIN_TC0 + 6;
 +        memcpy(in[FIN_TC0 + 6], lin.post < 4 ? cfg.kval[lin.post] : cfg.reg[lin.post - 4], 16);
@@ -5715,13 +6041,21 @@ index 62d65b5..5452ebc 100644
 +        lin_fail++;
 +        return;
 +    }
-+    lin_before += old;
-+    lin_after += fp.n;
++    if (vertex) {
++        vtx_before += old;
++        vtx_after += fp.n;
++    } else {
++        lin_before += old;
++        lin_after += fp.n;
++    }
 +    words = fp_ucode(&fp, ucode, 8192);
 +    fp_run(ucode, words, (const float(*)[4]) in, sample, &tx, out, NULL);
 +    tev_ref(&was, (const float(*)[4]) ras, (const float(*)[4]) tx.tex, depth, ref);
++    if (cfg.alpha_dead) {
++        out[3] = ref[3];
++    }
 +    for (k = 0; k < 4; k++) {
-+        if (!(fabsf(out[k] - ref[k]) <= tev_tol * (fabsf(ref[k]) > 1.0f ? fabsf(ref[k]) : 1.0f))) {
++        if (!(fabsf(out[k] - ref[k]) <= fog_tail * (2.0f + fabsf(ref[k])) + tev_tol * (fabsf(ref[k]) > 1.0f ? fabsf(ref[k]) : 1.0f))) {
 +            if (lin_fail < 10) {
 +                printf("lin case %d component %d: %g, reference %g (%d stages, fog %d)\n", n, k, out[k], ref[k], was.nstages,
 +                       was.fog);
@@ -5735,7 +6069,7 @@ index 62d65b5..5452ebc 100644
  // The menu erase's white Z8 texture, 24-bit carries, and fog with early depth.
  // Expected depth uses integer arithmetic, independently of the generated float operations.
  static void ztex_case(int n)
-@@ -380,7 +579,7 @@ static void ztex_case(int n)
+@@ -380,7 +622,7 @@ static void ztex_case(int n)
          return;
      }
      for (i = 0; i < 4; i++) {
@@ -5744,7 +6078,57 @@ index 62d65b5..5452ebc 100644
              if (ztex_fail < 10) {
                  printf("ztex case %d: colour %d is %g, expected %g\n", n, i, out[i], ref[i]);
              }
-@@ -399,14 +598,40 @@ int main(void)
+@@ -390,6 +632,49 @@ static void ztex_case(int n)
+     }
+ }
+ 
++static int atest_fail;
++// The two-compare alpha test: what passes keeps its alpha (1/255 at least), what fails has none.
++static void atest_case(void)
++{
++    TevConfig cfg;
++    Texels tx;
++    float in[16][4] = { { 0 } }, out[4];
++    const u32 r0 = rnd() & 255, r1 = rnd() & 255, c0 = rnd() & 7, c1 = rnd() & 7, logic = rnd() & 3, a = rnd() & 255;
++    const float alpha = (float) a / 255.0f;
++    bool p[2], pass;
++    int i;
++
++    memset(&cfg, 0, sizeof(cfg));
++    memset(&tx, 0, sizeof(tx));
++    cfg.nstages = 1;
++    cfg.fog_pin = cfg.fog_cin = -1;
++    for (i = 0; i < 4; i++) {
++        cfg.kin[i] = cfg.rin[i] = -1;
++        cfg.st[0].ras_swap[i] = (u8) i;
++    }
++    cfg.st[0].tex = -1;
++    cfg.st[0].col.a = cfg.st[0].col.b = cfg.st[0].col.c = CC_ZERO;
++    cfg.st[0].col.d = CC_RASC;
++    cfg.st[0].alp.a = cfg.st[0].alp.b = cfg.st[0].alp.c = CA_ZERO;
++    cfg.st[0].alp.d = CA_RASA;
++    cfg.atest = 1u << 24 | logic << 22 | c1 << 19 | c0 << 16 | r1 << 8 | r0;
++    in[FIN_COL0][3] = alpha + frand(-0.3f, 0.3f) / 255.0f;
++    for (i = 0; i < 2; i++) {
++        const u32 r = i == 0 ? r0 : r1;
++
++        // Bit 0: less, 1: equal, 2: greater.
++        p[i] = ((i == 0 ? c0 : c1) >> (a < r ? 0 : a == r ? 1 : 2)) & 1;
++    }
++    pass = logic == 0 ? p[0] && p[1] : logic == 1 ? p[0] || p[1] : logic == 2 ? p[0] != p[1] : p[0] == p[1];
++    tev_gen(&cfg, &fp);
++    fp_run(ucode, fp_ucode(&fp, ucode, 8192), (const float(*)[4]) in, sample, &tx, out, NULL);
++    if (pass ? !(out[3] >= 0.0039f && fabsf(out[3] - (a == 0 ? 1.0f / 255.0f : alpha)) < 0.003f) : out[3] != 0.0f) {
++        if (atest_fail++ < 10) {
++            printf("alpha test %06x of %u: %g, passes %d\n", cfg.atest & 0xFFFFFF, a, out[3], pass);
++        }
++    }
++}
++
+ int main(void)
+ {
+     int i;
+@@ -399,14 +684,46 @@ int main(void)
      for (i = 0; i < XF_CASES + XF_EMBOSS_CASES; i++) {
          xf_case(i);
      }
@@ -5772,6 +6156,8 @@ index 62d65b5..5452ebc 100644
 +        }
 +        printf("one multiply-add, half %d: %d taken, %d wrong; %.2f instructions, were %.2f\n", mode, lin_done, lin_fail,
 +               (double) lin_after / lin_done, (double) lin_before / lin_done);
++        printf("stages in the vertex program: %d taken; %.2f instructions, were %.2f\n", vtx_done,
++               (double) vtx_after / vtx_done, (double) vtx_before / vtx_done);
      }
      for (i = 0; i < ZTEX_CASES; i++) {
          ztex_case(i);
@@ -5786,7 +6172,11 @@ index 62d65b5..5452ebc 100644
             XF_CASES + XF_EMBOSS_CASES, TEV_CASES - tev_fail, TEV_CASES);
      printf("Z textures: %d of %d cases match\n", ZTEX_CASES - ztex_fail, ZTEX_CASES);
 -    return xf_fail || tev_fail || ztex_fail;
-+    return xf_fail || tev_fail || ztex_fail || lin_fail;
++    for (i = 0; i < 100000; i++) {
++        atest_case();
++    }
++    printf("alpha tests: %d of 100000 wrong\n", atest_fail);
++    return xf_fail || tev_fail || ztex_fail || lin_fail || atest_fail;
  }
 diff --git a/ps3/tests/rsx_interp.c b/ps3/tests/rsx_interp.c
 index 718bf86..06c1257 100644

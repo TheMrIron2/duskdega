@@ -304,9 +304,8 @@ static struct {
     u16 at, n;
 } lin_sets[LIN_SETS];
 static u32 lin_count, lin_used;
-// Lab: materials as one texel times M plus P (tev_lin), and the fog factor on the RSX's fog interpolant: an instruction
-// less, but no time measured (an instruction pairs with it either way), so it stays off.
-volatile int ps3_opt_tevlin = 1, ps3_opt_fogc;
+// Lab: materials as one texel times M plus P (tev_lin).
+volatile int ps3_opt_tevlin = 1;
 // Lab: indirect texturing and the two-compare alpha test made in the TEV program.
 volatile int ps3_opt_ind = 1, ps3_opt_atest2 = 1;
 volatile int ps3_opt_bakedmatch = 1; // 1: draws in the camera's space (particles) are matched too; 0: they move with the camera only
@@ -365,6 +364,9 @@ volatile int ps3_opt_gpudraws = -1;
 // There are marks for GP_DRAWS of them beside the stages': a window that moves on with every list.
 #define GP_DRAWS 28
 static u32 gp_draw_no, gp_draw_from, gp_draw_all;
+// load_watch: the stage that took the longest in the last picture over the refresh, and whether its draws are being
+// listed: as many a picture as there are marks for, from draw `next` on.
+static struct { u32 stage, us, next; int list; } gp_heavy;
 static void fp_log(u32 at);
 volatile int ps3_opt_fptest;
 static struct { u16 instrs, tex; u32 blend, z, verts, no, mode, ras, count, atest, tev[6], vpn, chan, lightsoff; u16 tw[4], th[4]; } gp_draw[GP_FRAMES][GP_MARKS];
@@ -402,6 +404,10 @@ volatile int ps3_opt_heavyus = 14000; // lab: pictures over this many us go to t
 static void stage_both(u32 f)
 {
     const u32 at = f * GP_MARKS;
+
+    if (gp_heavy.list) {
+        return;
+    }
     u32 from = 0, to = gp_marks[f].n, i, j, k;
 
     while (from < to && gp_marks[f].stage[from] >= 98 && gp_marks[f].stage[from] < 100) {
@@ -443,6 +449,10 @@ static void stage_both(u32 f)
                 if (gp_marks[f].stage[j] == gp_marks[f].stage[k]) {
                     us += (u32) ((dev_stamp_read(first + j + 1) - dev_stamp_read(first + j)) / 1000);
                 }
+            }
+            if (us > gp_heavy.us && t1 - t0 > ((uint64_t) ps3_opt_heavyus + 2600) * 1000ull && gp_marks[f].stage[k] < 96) {
+                gp_heavy.us = us;
+                gp_heavy.stage = gp_marks[f].stage[k];
             }
             if (us >= 300) {
                 len += snprintf(line + len, sizeof(line) - len, " %s %u;", ps3_stage_name((int) gp_marks[f].stage[k]), us);
@@ -516,6 +526,26 @@ static void stage_frame(void)
                 }
             }
         }
+    }
+    if (gp_heavy.list) {
+        for (i = 0; i + 1 < gp_marks[f].n; i++) {
+            const uint64_t a = dev_stamp_read(f * GP_MARKS + i), b = dev_stamp_read(f * GP_MARKS + i + 1);
+            const u32 id = gp_draw[f][i].verts, us = b > a ? (u32) ((b - a) / 1000) : 0;
+
+            if (gp_marks[f].stage[i] < 128 || gp_draw[f][i].no < gp_heavy.next) {
+                continue;
+            }
+            gp_heavy.next = gp_draw[f][i].no + 1;
+            if (us < 100 || us > 50000) {
+                continue;
+            }
+            ps3_log("lab: heavy draw %s %u of %u: %u us, program %u, %u instructions, blend %05x, z %02x, alpha test %06x, "
+                    "textures %x %ux%u %ux%u, %u vertices\n", ps3_stage_name((int) gp_heavy.stage), gp_draw[f][i].no, gp_draw_all, us,
+                    id, gp_draw[f][i].instrs, gp_draw[f][i].blend, gp_draw[f][i].z, gp_draw[f][i].atest, gp_draw[f][i].tex,
+                    gp_draw[f][i].tw[0], gp_draw[f][i].th[0], gp_draw[f][i].tw[1], gp_draw[f][i].th[1], gp_draw[f][i].count);
+            fp_log(id);
+        }
+        gp_draw_from += GP_DRAWS;
     }
     for (i = 0; i + 1 < gp_marks[f].n; i++) {
         uint64_t a = dev_stamp_read(f * GP_MARKS + i), b = dev_stamp_read(f * GP_MARKS + i + 1);
@@ -594,6 +624,7 @@ static struct {
     int layout_vat;
     VtxLayout* layout;
     u32 tev_gen, tev_tco;
+    bool tev_noalpha;
     // With indirect texturing the program holds the texture sizes (TevConfig.tex_size): their registers.
     bool tev_ind;
     u32 tev_sizes[8];
@@ -1164,6 +1195,8 @@ static bool fog_current(const GpState* s)
 // value rows with no free interpolant, which went into the config (the rows of mask).
 static u32 tex_reg(const GpState* s, int unit, int k);
 static bool alpha_two(const GpState* s);
+static bool efb_has_alpha(const GpState* s);
+static bool alpha_unused(const GpState* s);
 
 // Bit n: texcoord n comes from a 3x4 (projecting) texgen.
 static u32 tc_proj_bits(const GpState* s, u32 numtexgens)
@@ -1295,6 +1328,8 @@ static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, 
     // nothing reads that register after it.
     cfg->st[cfg->nstages - 1].col.dest = 0;
     cfg->st[cfg->nstages - 1].alp.dest = 0;
+    cfg->alpha_dead = alpha_unused(s);
+    tev_prune(cfg, ((s->bp[0xF5] >> 2) & 3) == ZT_ADD || ((s->bp[0xF5] >> 2) & 3) == ZT_REPLACE);
     for (i = 0; i < 4; i++) {
         tev_reg(s->tev_konst[i], true, kval[i]);
         tev_reg(s->tev_color[i], false, reg[i]);
@@ -1338,8 +1373,41 @@ static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, 
         } else {
             lin->out = 0;
         }
+        if (lin->out == 0 && tev_vertex(cfg, lin)) {
+            const u32 k0 = tev_konst_read(&plain), r0 = tev_regs_read(&plain), k1 = tev_konst_read(cfg), r1 = tev_regs_read(cfg);
+            const int had = __builtin_popcount(k0) + __builtin_popcount(r0), need = 1 + __builtin_popcount(k1) + __builtin_popcount(r1);
+            const int fog = cfg->fog == FOG_NONE ? 0 : memo.fog_linear ? 1 : 2;
+            int was, now;
+            TevConfig t = plain;
+
+            for (i = 0; i < 4; i++) {
+                t.kin[i] = (s8) (4 + i);
+                t.rin[i] = (s8) (8 + i);
+            }
+            t.fog = FOG_NONE;
+            was = tev_gen(&t, &fp_scratch) < 0 ? FP_MAXI : fp_scratch.n;
+            t = *cfg;
+            for (i = 0; i < 4; i++) {
+                t.kin[i] = (s8) (4 + i);
+                t.rin[i] = (s8) (8 + i);
+            }
+            t.lin_p = 12;
+            t.fog = FOG_NONE;
+            now = tev_gen(&t, &fp_scratch) < 0 ? FP_MAXI : fp_scratch.n;
+            if (now >= was || (need > had && slot + need + fog > 8)) {
+                *cfg = plain;
+                lin->out = 0;
+            }
+        }
     }
-    if (lin->out != 0) {
+    if (lin->out != 0 && !cfg->lin) {
+        // Some stages from the vertex program, on lin_p: the rest reads what it still does.
+        *mask |= lin->out;
+        cfg->lin_p = (s8) (FIN_TC0 + slot++);
+        regs_read = tev_regs_read(cfg);
+        konst_read = tev_konst_read(cfg);
+        cfg->rin_unit &= (u8) (regs_read | regs_read << 4);
+    } else if (lin->out != 0) {
         *mask |= lin->out;
         if (cfg->lin_m >= 0) {
             cfg->lin_m = (s8) (FIN_TC0 + slot++);
@@ -1386,8 +1454,10 @@ static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, 
         if (memo.fog_linear && slot < 8) {
             // One kind of program for both projections.
             cfg->fog_ortho = 0;
-            cfg->fog_vtx = ps3_opt_fogc ? 2 : 1;
-            *mask |= XF_FOG_VTX | (ps3_opt_fogc ? XF_FOG_OUT : 0);
+            cfg->fog_vtx = 2;
+            // The RSX's fog makes this curve whole (dev_fog): the program is the linear one's.
+            cfg->fog = cfg->fog == FOG_REV_EXP ? FOG_LINEAR : cfg->fog;
+            *mask |= XF_FOG_VTX | XF_FOG_OUT;
         } else if (slot < 8) {
             cfg->fog_pin = (s8) (FIN_TC0 + slot++);
             memcpy(vals[8], fog_param, 16);
@@ -1472,7 +1542,7 @@ static u32 tev_key(const GpState* s, u32 numtexgens, u32 tco, u32 key[TEV_KEY_WO
     key[2] = zop == ZT_ADD || zop == ZT_REPLACE ? s->bp[0xF5] & 0xF : 0;
     key[3] = key[2] != 0 ? s->bp[0xF4] & 0xFFFFFF : 0;
     key[4] = tco | regs_unit(s) << 24;
-    key[5] = (u32) (ps3_opt_ind != 0) << 8 | (key[2] != 0 ? s->bp[0x43] & 0x40 : 0) | (ps3_opt_tevlin ? 2 : 0) | (ps3_opt_fogc ? 4 : 0) | (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0 ? 1 : 0);
+    key[5] = (u32) (ps3_opt_ind != 0) << 8 | (key[2] != 0 ? s->bp[0x43] & 0x40 : 0) | (ps3_opt_tevlin ? 2 : 0) | (alpha_unused(s) ? 8 : 0) | (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0 ? 1 : 0);
     return n;
 }
 
@@ -1798,6 +1868,7 @@ static void tev_setup(const GpState* s, u32 numtexgens, u32 tco)
     tev_values(s, mask);
     memo.tev_gen = s->tev_gen;
     memo.tev_tco = tco;
+    memo.tev_noalpha = alpha_unused(s);
     memo.tev_ok = true;
     memo.tev_ind = ((s->bp[0x00] >> 16) & 7) != 0;
     for (int i = 0; memo.tev_ind && i < 8; i++) {
@@ -1842,8 +1913,29 @@ static u16 blend_factor(u32 f, bool is_dst, bool efb_alpha)
 }
 
 // Marks GX compare c of 8-bit alpha against ref as a constant (*k) of value *v when every alpha gives one result.
-static void alpha_const(u32 c, u32 ref, bool* k, bool* v)
+// What the draw's alpha is at least, in steps of 1/255: the last stage's constant, to which it adds. The pond's glints
+// have 191 and pass at 100 or less, or 240 or more: one compare, which the RSX makes, not two in the program.
+static u32 alpha_least(const GpState* s)
 {
+    static const u8 fixed[8] = { 255, 223, 191, 159, 128, 96, 64, 32 };
+    const u32 last = (s->bp[0x00] >> 10) & 0xF, ac = s->bp[0xC1 + 2 * last];
+    const u32 sel = (s->bp[0xF6 + last / 2] >> ((last & 1) ? 19 : 9)) & 0x1F;
+
+    // d is a konst, added to without a bias or a halving.
+    if (((ac >> 4) & 7) != CA_KONST || ((ac >> 16) & 7) != 0 || ((ac >> 20) & 3) == 3 || sel >= 8) {
+        return 0;
+    }
+    return fixed[sel];
+}
+
+static void alpha_const(u32 c, u32 ref, u32 least, bool* k, bool* v)
+{
+    if (ref < least || (ref == least && (c == 1 || c == 6))) {
+        // Never at or below ref (or below it, for "less" and "greater or equal").
+        *k = true;
+        *v = c >= 4;
+        return;
+    }
     if ((c == 6 && ref == 0) || (c == 3 && ref == 255)) {
         *k = *v = true;
     } else if ((c == 1 && ref == 0) || (c == 4 && ref == 255)) {
@@ -1864,9 +1956,25 @@ static bool alpha_two(const GpState* s)
     if ((draw_ab & 524288) || !ps3_opt_atest2) {
         return false;
     }
-    alpha_const(c0, ref0, &k0, &v0);
-    alpha_const(c1, ref1, &k1, &v1);
+    alpha_const(c0, ref0, alpha_least(s), &k0, &v0);
+    alpha_const(c1, ref1, alpha_least(s), &k1, &v1);
     return !k0 && !k1 && !(c0 == c1 && ref0 == ref1);
+}
+
+// The draw uses the alpha its program makes for nothing: no alpha test, no blending by it, and the EFB keeps none.
+static bool alpha_unused(const GpState* s)
+{
+    const u32 cm = s->bp[0x41], at = s->bp[0xF3], c0 = (at >> 16) & 7, c1 = (at >> 19) & 7;
+    const u32 src = (cm >> 8) & 7, dst = (cm >> 5) & 7;
+    bool k0 = c0 == 0 || c0 == 7, k1 = c1 == 0 || c1 == 7, v;
+
+    alpha_const(c0, at & 0xFF, alpha_least(s), &k0, &v);
+    alpha_const(c1, (at >> 8) & 0xFF, alpha_least(s), &k1, &v);
+    if (!k0 || !k1 || (((cm >> 4) & 1) && efb_has_alpha(s))) {
+        return false;
+    }
+    // Factors 4 and 5: the source's alpha. A subtraction takes none.
+    return !(cm & 1) || (cm & (1u << 11)) || ((src & 6) != 4 && (dst & 6) != 4);
 }
 
 // Lab: leave out the clear pixels of a blended draw.
@@ -1895,8 +2003,8 @@ static bool apply_alpha_test(const GpState* s)
     // Not in the old A/B mode: always-true or always-false compares, and two equal halves, reduce too. Melee's
     // translucent materials use alpha > 0 AND alpha > 0 with depth writes: with no test, clear pixels wrote depth.
     if (!old) {
-        alpha_const(c0, ref0, &k0, &v0);
-        alpha_const(c1, ref1, &k1, &v1);
+        alpha_const(c0, ref0, alpha_least(s), &k0, &v0);
+        alpha_const(c1, ref1, alpha_least(s), &k1, &v1);
         if (!k0 && c0 == c1 && ref0 == ref1) {
             if (logic >= 2) {
                 dev_alpha_test(false, 0, 0);
@@ -2247,7 +2355,7 @@ static bool state_same(const GpState* s)
         }
     }
     return m[15] == ((s->bp[0x00] & 0xC000) | (s->bp[0x7F] & 0xFF)) &&
-           m[16] == ((draw_ab & 524288) | (u32) (ps3_opt_alphakill != 0));
+           m[16] == ((draw_ab & 524288) | (u32) (ps3_opt_alphakill != 0) | alpha_least(s) << 8);
 }
 
 static void state_save(const GpState* s)
@@ -2262,7 +2370,7 @@ static void state_save(const GpState* s)
         m[9 + i] = s->xf_regs[0x1A + i];
     }
     m[15] = (s->bp[0x00] & 0xC000) | (s->bp[0x7F] & 0xFF);
-    m[16] = (draw_ab & 524288) | (u32) (ps3_opt_alphakill != 0);
+    m[16] = (draw_ab & 524288) | (u32) (ps3_opt_alphakill != 0) | alpha_least(s) << 8;
 }
 
 #ifdef GX_STATE_CHECK
@@ -4285,7 +4393,10 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
     if (fog_current(s)) {
         memo.tev_ok = false;
     }
-    tev_hit = memo.tev_ok && memo.tev_gen == s->tev_gen && memo.tev_tco == tco &&
+    if (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0) {
+        dev_fog((int) ((s->bp[0xF1] >> 21) & 7));
+    }
+    tev_hit = memo.tev_ok && memo.tev_gen == s->tev_gen && memo.tev_tco == tco && memo.tev_noalpha == alpha_unused(s) &&
               (!memo.tev_ind || tev_sizes_same(s));
     if (!tev_hit) {
         reused = false;
@@ -7428,11 +7539,25 @@ static void load_watch(void)
 
     if (left != 0) {
         if (--left == 0) {
-            ps3_opt_gpuprof = 0;
+            if (gp_heavy.us != 0 && gp_heavy.list == 0) {
+                // The same again for the draws of the stage that took the longest.
+                gp_heavy.list = 1;
+                gp_heavy.next = 0;
+                gp_draw_from = 0u - GP_DRAWS; // the end of this picture moves it to 0
+                ps3_opt_gpudraws = (int) gp_heavy.stage;
+                left = 11;
+            } else {
+                ps3_opt_gpuprof = 0;
+                ps3_opt_gpudraws = gp_heavy.list != 0 ? -1 : ps3_opt_gpudraws;
+                gp_heavy.list = 0;
+                gp_heavy.us = 0;
+                gp_draw_from = 0;
+            }
         }
     } else if (wait != 0) {
         wait--;
-    } else if (load.real > 16600 && !ps3_opt_gpuprof && times < 60) {
+    } else if (load.real > (u32) ps3_opt_heavyus + 2600 && !ps3_opt_gpuprof && times < 60) {
+        gp_heavy.us = 0;
         ps3_opt_gpuprof = 1;
         left = 6; // stamps are read 4 frames later
         wait = 300;

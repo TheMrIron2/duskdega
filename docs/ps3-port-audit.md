@@ -558,6 +558,27 @@ water took 5.0 and 2.2 ms, the ground 3.9, the bent water 1.1. Drawing the 3D
 picture smaller under load was tried and rejected: the work itself has to
 shrink.
 
+What the pixel programs did for nothing, and no longer do (2026-12-31):
+
+- **Fog.** The curve was made in every pixel. The RSX's fog unit now makes it
+  (`dev_fog`): no instructions for linear, exponential and reversed fog, two for
+  the squared curves. Below 0 the reversed curve ends at 0, not at 1/256.
+- **Alpha nothing reads.** Solid and multiplied draws made one all the same
+  (`alpha_unused`, `tev_prune`). Colours and texels nothing reads go too.
+- **Two-compare alpha tests.** The pond's glints cover all the water and spent
+  12 of 24 instructions on "100 or less, or 240 or more". Their alpha is never
+  under 191, so the RSX's own test does (`alpha_least`). A range that does need
+  the program takes 5 instructions, not 12.
+- **Stages without a texel.** Vertex colours and constants give the same per
+  vertex: the vertex program makes them (`tev_vertex`).
+- **Refraction.** Two multiply-adds for the offset, not two dot products and an
+  add; no clamp after the half of two values within 0 to 1.
+
+The four water layers went from 7, 23, 29 and 12 instructions (with their
+constants) to 6, 12, 10 and 9, the ground from 11 to 9. `prog_test` compares all of it with
+the reference. The time on the PS3 is not measured yet: a heavy picture's log
+now also lists the draws of its longest stage ("heavy draw").
+
 ## 5. Custom package artwork
 
 `ps3/CMakeLists.txt` passes the supplied `ps3/pkg/ICON0.png` to
