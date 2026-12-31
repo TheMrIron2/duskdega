@@ -462,13 +462,6 @@ frame or two later (`pace_measure`, `load_step`). Two pictures have to fit in
 * Still over with two, the effects are cut back a level: 1 less anisotropy,
   2 also half of the heat-haze sprites and no blur behind a target. Two
   frames in a row over the limit are needed for each level.
-* Then the 3D picture gets smaller: 3 is 88% of the width and 95% of the
-  height, 4 is 75% and 85% (`load_view`, `opt view 0`: never). It is drawn in
-  a corner of the EFB. The final pass, which reads it anyway, makes it whole
-  again, so this costs no pass. The HUD comes after that and keeps every
-  pixel, as do the shadow maps, the minimap and the copies of the screen.
-  The size is set for a whole recording. Without a final pass in the last
-  recording (menus, one sample) it stays at 100%.
 * Everything returns, the effects first, after 2 s in which the picture would
   fit in 13.8 ms. The wait doubles each time it does not last. How much more
   four samples take is measured at the changes themselves.
@@ -561,8 +554,9 @@ the resolve in it.
 
 The log after that had the worst place so far: swimming in the fishing pond
 (F_SP127), 44 fps, 20 to 22.6 ms a picture at level 2. The two passes with the
-water took 5.0 and 2.2 ms, the ground 3.9, the bent water 1.1. Levels 3 and 4
-are for places like this. What they save on a PS3 is still to be measured.
+water took 5.0 and 2.2 ms, the ground 3.9, the bent water 1.1. Drawing the 3D
+picture smaller under load was tried and rejected: the work itself has to
+shrink.
 
 ## 5. Custom package artwork
 
