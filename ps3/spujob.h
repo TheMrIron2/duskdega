@@ -190,7 +190,7 @@ typedef struct AudioJob {
 #define CULL_MAX_VERTS 8704
 #define CULL_SCRATCH 216320 // spu/job_cull.c Room
 typedef struct CullJob {
-    uint32_t pos_ea, nverts; // four floats each: x, y, z, 1
+    uint32_t pos_ea, nverts; // four floats each: x, y, z, 1; the first is vertex base
     uint32_t idx_ea, nidx;   // 16-bit, three a triangle
     uint32_t out_ea;         // nidx of them, rounded up to 16 bytes
     float face;              // 1 drops triangles with a positive determinant, -1 a negative one, 0 neither
@@ -198,6 +198,7 @@ typedef struct CullJob {
     uint32_t sort;           // nearest first, 2720 at a time: for a solid draw the RSX skips the pixels they hide
     float m[3][4];           // model to clip: the rows x, y, w
     float m2[3][4];          // the same for the in-between frame
+    uint32_t base;           // the indices count from here: a list of more than CULL_MAX_VERTS goes in parts
 } __attribute__((aligned(128))) CullJob;
 
 // Each queue numbers its jobs and counts them done in that order, on whichever SPU and in whichever order they ran.

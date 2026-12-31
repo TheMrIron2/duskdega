@@ -125,7 +125,8 @@ int job_cull(uint32_t ea)
         job_get(idx, c.idx_ea + done * 2, (n * 2 + 15) & ~15u);
         for (i = 0; i < n; i += 3, tri++) {
             uint32_t ia = idx[i], ib = idx[i + 1], ic = idx[i + 2], keep;
-            V a = clip[ia], b = clip[ib], d = clip[ic];
+            const uint32_t la = ia - c.base, lb = ib - c.base, lc = ic - c.base;
+            V a = clip[la], b = clip[lb], d = clip[lc];
             V p = spu_mul(spu_shuffle(b, b, yzx), spu_shuffle(d, d, zxy));
             V m = spu_mul(spu_shuffle(b, b, zxy), spu_shuffle(d, d, yzx));
             V t = spu_mul(a, spu_sub(p, m));
@@ -135,7 +136,7 @@ int job_cull(uint32_t ea)
             // rounding of the terms the RSX decides.
             t = spu_add(spu_add(t, splat(t, 1)), splat(t, 2));
             s = spu_add(spu_add(s, splat(s, 1)), splat(s, 2));
-            keep = (code[ia] & code[ib] & code[ic]) == 0;
+            keep = (code[la] & code[lb] & code[lc]) == 0;
             keep &= ia != ib && ib != ic && ia != ic;
             keep &= ~spu_extract(spu_gather(spu_cmpgt(spu_mul(t, face), spu_mul(s, tol))), 0) >> 3;
             if (pass != last) {

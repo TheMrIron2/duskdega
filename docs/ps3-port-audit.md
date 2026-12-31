@@ -595,8 +595,23 @@ What was left of the GameCube's way to the screen in that log, and went next
   whole. Now fifty, each with the strength of two, cut to the part their
   picture shows (`dKyr_mud_draw`).
 
-Next: the leaf cut-outs in Hyrule Field (up to 2.4 ms a draw), the final pass
-(2 ms) and the minimap (0.7 to 0.9 ms).
+The next PS3 log corrected one of these: `bright_pass` straight from the
+multisampled picture takes 2.0 ms, more than the half-size copy (1.1 ms) it
+saved. It reads that copy now. `opt bright 2` is the direct way.
+
+**Trees.** The path from Ordon's spring ran at 53 fps, 18 ms a picture, slower
+than Hyrule Field. 7.9 ms went to the level's solid stage and 4.4 of those to two
+draws of leaves (15,032 and 10,967 vertices), which put only 0.3 and 0.2 million
+pixels on the screen. The culling SPU took lists of 8,704 vertices at most, so
+the largest foliage was never culled or sorted. Such lists go in parts now
+(`cull_split`). Two more ways leave the picture as it is, as cut-outs do not
+blend: nearest first, and in two passes, the depth with only the alpha's
+instructions (3 of 10) and then the colours. What the RSX gains from each only
+the PS3 can tell: `leaves_step` tries the four combinations in turn, a picture
+each, logs the times ("backend: leaves") and keeps the fastest. Once that is
+known the best becomes the default and the trial goes.
+
+Next: that result, the final pass (2 ms) and the minimap (0.7 to 0.9 ms).
 
 ## 5. Custom package artwork
 

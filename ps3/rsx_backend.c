@@ -387,13 +387,16 @@ static void stage_to(u32 stage)
     gp_marks[f].stage[gp_marks[f].n] = (u8) stage;
     dev_stamp(f * GP_MARKS + gp_marks[f].n++);
 }
-// The solid draws' triangles nearest first, by the culling SPU: the RSX skips the pixels they hide. 3: on and off every
-// 16 frames (lab).
+// The solid draws' triangles nearest first, by the culling SPU: the RSX skips the pixels they hide.
 volatile int ps3_opt_trisort = 1;
-static int tri_ab;
-// Big cut-out draws (grass) in two passes, depth then colour (cutout_of). 3: on and off every 16 frames (lab).
-volatile int ps3_opt_cutout = 0;
-static u32 ps3_cutouts;
+// Big cut-out draws (leaves): bit 0 the triangles nearest first, bit 1 in two passes, depth then colour (cutout_of). None
+// changes the picture. -1: the RSX's time decides (leaves_step).
+volatile int ps3_opt_cutout = -1;
+static struct {
+    u32 mode, n;            // of the frame being recorded: how, and the indices drawn so
+    u32 us[4], count[4];    // the trial: a picture's time by mode
+    u32 hold;               // frames until the next trial
+} leaves;
 static void stage_flip(void)
 {
     stage_to(98);
@@ -479,57 +482,6 @@ static void stage_frame(void)
     gp_draw_no = 0;
     f = ++gp_frame % GP_FRAMES;
     stage_both(f);
-    {
-        // lab: `opt trisort 3`: the ground's stage with the triangles sorted and not, in turn within one run.
-        extern volatile int ps3_opt_trisort;
-        static int leaves = -1, leaves_for;
-
-        if (leaves_for != (ps3_opt_cutout > 2)) {
-            leaves_for = ps3_opt_cutout > 2;
-            leaves = -1;
-        }
-        static u32 ab_us[2], ab_n[2];
-        // `opt cutout 3`: each picture against the one before it, by how long the grass takes without.
-        static u8 ab_of[GP_FRAMES];
-        static u32 pair_us[6][2], pair_n[6], pair_last[2];
-        const bool ab = ps3_opt_trisort > 2 || ps3_opt_cutout > 2;
-
-        if (ab && (gp_frame % 16 >= 8 || ps3_opt_cutout > 2)) {
-            const int on = ps3_opt_cutout > 2 ? ab_of[f] : tri_ab;
-            u32 us = 0;
-
-            for (i = 0; i + 1 < gp_marks[f].n; i++) {
-                if (gp_marks[f].stage[i] == leaves) {
-                    uint64_t a = dev_stamp_read(f * GP_MARKS + i + 256), b = dev_stamp_read(f * GP_MARKS + i + 257);
-
-                    if (b > a && b - a < 50000000ull) {
-                        us += (u32) ((b - a) / 1000);
-                    }
-                }
-            }
-            ab_us[on] += us;
-            ab_n[on]++;
-            pair_last[on] = us;
-            if (ps3_opt_cutout > 2 && on) {
-                const u32 k = pair_last[0] / 1000 > 5 ? 5 : pair_last[0] / 1000;
-
-                pair_us[k][0] += pair_last[0];
-                pair_us[k][1] += us;
-                pair_n[k]++;
-            }
-        }
-        tri_ab = ps3_opt_cutout > 2 ? (int) (gp_frame & 1) : (int) (gp_frame / 16 & 1);
-        ab_of[f] = (u8) tri_ab;
-        if (ab && gp_frame % 256 == 0 && ab_n[0] && ab_n[1]) {
-            ps3_log("lab: %s so far: %u us off, %u us on (%u and %u pictures); %u cut-outs\n", ps3_opt_cutout > 2 ? "grass" : "ground",
-                    ab_us[0] / ab_n[0], ab_us[1] / ab_n[1], ab_n[0], ab_n[1], ps3_cutouts);
-            for (i = 0; ps3_opt_cutout > 2 && i < 6; i++) {
-                if (pair_n[i] != 0) {
-                    ps3_log("lab: grass of %u ms: %u us off, %u us on, %u pairs\n", (u32) i, pair_us[i][0] / pair_n[i], pair_us[i][1] / pair_n[i], pair_n[i]);
-                }
-            }
-        }
-    }
     if (gp_heavy.list) {
         for (i = 0; i + 1 < gp_marks[f].n; i++) {
             const uint64_t a = dev_stamp_read(f * GP_MARKS + i), b = dev_stamp_read(f * GP_MARKS + i + 1);
@@ -988,28 +940,102 @@ static const FpEntry* depth_program(void)
     return made > 0 ? &e : NULL;
 }
 
-// The first pass of a cut-out draw (cutout_of): its texture and nothing else, for the alpha test. NULL when the alpha
-// the draw is tested by is not just a texture's.
+// Leaves of the program in fp_scratch only what its alpha needs. False when nothing would be left or the program is one this
+// does not follow (condition codes, or registers of both precisions, which share their storage).
+static bool fp_alpha_only(FpProg* p)
+{
+    u8 live[64];
+    int i, k, n = 0;
+    const u32 kind = p->n > 0 ? p->w[p->n - 1][0] >> 7 & 1 : 0;
+    static u8 keep[FP_MAXI];
+
+    if (p->n == 0 || p->depth) {
+        return false;
+    }
+    memset(live, 0, sizeof(live));
+    live[0] = 8;
+    for (i = p->n - 1; i >= 0; i--) {
+        u32* w = p->w[i];
+        const int op = (int) (w[0] >> 24 & 63), dst = (int) (w[0] >> 1 & 63);
+        const u32 mask = w[0] >> 9 & 15, need = mask & live[dst];
+        const bool lanes = op == FOP_MOV || op == FOP_MUL || op == FOP_ADD || op == FOP_MAD || op == FOP_MIN || op == FOP_MAX;
+        const int ns = op == FOP_MAD ? 3 : op == FOP_MOV || op == FOP_TEX || op == FOP_TXP ? 1 : 2;
+
+        if (!lanes && op != FOP_TEX && op != FOP_TXP) {
+            return false;
+        }
+        if ((w[0] >> 7 & 1) != kind) {
+            return false;
+        }
+        keep[i] = need != 0;
+        if (need == 0) {
+            continue;
+        }
+        w[0] = (w[0] & ~(15u << 9)) | need << 9;
+        live[dst] &= (u8) ~need;
+        for (k = 0; k < ns; k++) {
+            const u32 src = w[1 + k];
+            int c;
+
+            if ((src & 3) != 0) {
+                continue;
+            }
+            if ((src >> 8 & 1) != kind) {
+                return false;
+            }
+            for (c = 0; c < 4; c++) {
+                if (!lanes || (need >> c & 1)) {
+                    live[src >> 2 & 63] |= (u8) (1u << (src >> (9 + 2 * c) & 3));
+                }
+            }
+        }
+    }
+    for (i = 0; i < p->n; i++) {
+        if (keep[i]) {
+            memmove(p->w[n], p->w[i], sizeof(p->w[0]));
+            p->kc[n++] = p->kc[i];
+        }
+    }
+    if (n == 0) {
+        return false;
+    }
+    for (i = 0; i < n; i++) {
+        p->w[i][0] = (p->w[i][0] & ~1u) | (i == n - 1);
+    }
+    p->n = n;
+    return true;
+}
+
+// The first pass of a cut-out draw (cutout_of): the draw's own program without its colours, for the alpha test. NULL when
+// that is not much shorter.
+static struct {
+    const FpEntry* f;
+    u32 hash;
+    s8 made; // 1 yes, -1 not worth it
+    FpEntry e;
+} cut_fps[32];
+
 static const FpEntry* cutout_program(const FpEntry* f)
 {
-    static FpEntry e[8][8];
-    static s8 made[8][8]; // 1 yes, -1 failed
-    const TevStage* st = &f->cfg.st[f->cfg.nstages - 1];
-    const int u = st->tex, c = st->texcoord;
+    u32 i;
 
-    if (u < 0 || u > 7 || c > 7 || st->proj || st->tex_swap[3] != 3 || st->alp.a != 7 || st->alp.b != 7 || st->alp.c != 7 ||
-        st->alp.d != 4 || st->alp.bias != 0 || st->alp.scale != 0) {
+    for (i = 0; i < 32 && cut_fps[i].f != NULL; i++) {
+        if (cut_fps[i].f == f && cut_fps[i].hash == f->hash) {
+            return cut_fps[i].made > 0 ? &cut_fps[i].e : NULL;
+        }
+    }
+    if (i == 32) {
         return NULL;
     }
-    if (made[u][c] == 0) {
-        FpSrc z = fp_t(0, NULL);
-
-        fp_init(&fp_scratch);
-        fp_tex(&fp_scratch, 1, c, u);
-        fp_op(&fp_scratch, FOP_MOV, FP_OUT, 0xF, false, fp_t(1, NULL), z, z);
-        made[u][c] = fp_build(&e[u][c], fp_end(&fp_scratch)) != NULL ? 1 : -1;
+    cut_fps[i].f = f;
+    cut_fps[i].hash = f->hash;
+    cut_fps[i].made = -1;
+    if (f->words >= 8 * 4 && f->cfg.atest == 0 && tev_gen(&f->cfg, &fp_scratch) > 0 && fp_alpha_only(&fp_scratch) &&
+        (u32) fp_scratch.n * 8 <= f->words && fp_build(&cut_fps[i].e, fp_scratch.n) != NULL) {
+        cut_fps[i].made = 1;
+        ps3_log("backend: cut-out program of %u words can go in two passes, %d instructions first\n", f->words, fp_scratch.n);
     }
-    return made[u][c] > 0 ? &e[u][c] : NULL;
+    return cut_fps[i].made > 0 ? &cut_fps[i].e : NULL;
 }
 
 // TEV
@@ -3912,9 +3938,9 @@ static void before_rsx_draw(void)
     frame_draws++;
 }
 
-// The grass: thousands of crossed sheets whose blades the alpha test cuts out. The test comes after the pixel program, so
-// the RSX shaded every sheet behind the blades too. Such a draw goes twice: first the depth alone, with a program that
-// only reads the texture; then the colours of just the pixels in front. The first pass's program, or NULL for one pass.
+// Leaves: thousands of crossed sheets that the alpha test cuts out. The test comes after the pixel program, so the RSX
+// shades every sheet behind the leaves too. Such a draw can go twice: first the depth alone, with a program that only makes
+// the alpha; then the colours of just the pixels in front. The first pass's program, or NULL for one pass.
 #define CUTOUT_MIN 600
 static bool cutout_alpha(const GpState* s)
 {
@@ -3925,14 +3951,15 @@ static const FpEntry* cutout_of(const GpState* s, u32 nidx)
 {
     const u32 z = s->bp[0x40], c = s->bp[0x41], at = s->bp[0xF3];
 
-    if (!(ps3_opt_cutout > 2 ? tri_ab : ps3_opt_cutout) || nidx < CUTOUT_MIN || memo.f == NULL || (s->bp[0x7F] & 0xFF) != 0) {
+    if (nidx < CUTOUT_MIN || memo.f == NULL || (s->bp[0x7F] & 0xFF) > 1) {
         return NULL;
     }
     // Nearer or equal wins and writes its depth; not mixed; an alpha test.
     if ((z & 0x1F) != 0x17 || (c & 3) != 0 || (c & (1u << 11)) || !(c & 8) || (((at >> 16) & 7) == 7 && ((at >> 19) & 7) == 7)) {
         return NULL;
     }
-    return cutout_program(memo.f);
+    leaves.n += nidx;
+    return (leaves.mode & 2) != 0 ? cutout_program(memo.f) : NULL;
 }
 
 static void cutout_first(const FpEntry* cut)
@@ -3950,7 +3977,6 @@ static void cutout_second(bool alpha)
     dev_depth(true, DEV_FUNC_NEVER + 3, false);
     // The next draw sets its state again.
     memo.state_ok = false;
-    ps3_cutouts++;
 }
 
 // The depth of field's blur (GXPs3Mark 5 .. 6, m_Do_graphic.cpp drawDepth2): one full-screen draw whose alpha comes
@@ -4703,6 +4729,7 @@ static void draw(GpState* s, int prim, int vat, u32 count, const u8* data)
 // The largest entry: vertices, then indices.
 #define VC_STAGE (1u << 20)
 
+#define CULL_PARTS 6
 typedef struct VcEntry {
     u32 paddr, size;
     // used: the slot is taken; linked: in its hash chain. A stale cached entry keeps its slot until its heap
@@ -4729,6 +4756,9 @@ typedef struct VcEntry {
     // Its positions and indices in main memory, for the culling SPU (0: none), good while cull_gen is the arena's;
     // and the culled index list of the last draw, for the same matrices in the same frame.
     u32 cull_pos, cull_idx, cull_gen;
+    // The parts one culling job each takes: where a part's indices end, its vertices from .. to.
+    struct { u32 idx_end, from, to; } cull_part[CULL_PARTS];
+    u32 cull_parts;
     u32 cull_frame, cull_io;
     float cull_face, cull_m[3][4];
     // The flicker detector's GX frame and draw count of this list in it.
@@ -4783,7 +4813,7 @@ static void vc_reset(void)
 
 // ---- Triangle culling on an SPU (ps3/spu/job_cull.c) -------------------------------------------------------------
 volatile int ps3_opt_cull = 2; // 0 off, 1 the solid level only, 2 every cached list
-#define CULL_ARENA (5u << 20)
+#define CULL_ARENA (6u << 20)
 #define CULL_MIN_IDX 150
 static u8* cull_arena;
 static u32 cull_at, cull_peak, cull_gen = 1, cull_seq, cull_rebuilt_frame, cull_rebuilt;
@@ -4811,6 +4841,41 @@ static void flush_jobs(void)
     cull_drain();
 }
 
+// Cuts the list into parts of at most CULL_MAX_VERTS vertices, at multiples of 8 triangles (a part's indices then start on
+// 16 bytes). Triangles made of strips and fans use vertices close to each other. False when that takes too many parts.
+static bool cull_split(VcEntry* e, const u16* idx)
+{
+    u32 i, k, n = 0, from = 0xFFFFFFFFu, to = 0;
+
+    for (i = 0; i < e->nidx; i += 24) {
+        u32 lo = from, hi = to;
+
+        for (k = i; k < i + 24 && k < e->nidx; k++) {
+            lo = idx[k] < lo ? idx[k] : lo;
+            hi = idx[k] + 1u > hi ? idx[k] + 1u : hi;
+        }
+        if (hi - lo > CULL_MAX_VERTS) {
+            if (i == 0 || from == 0xFFFFFFFFu || n + 1 >= CULL_PARTS) {
+                return false;
+            }
+            e->cull_part[n].idx_end = i;
+            e->cull_part[n].from = from;
+            e->cull_part[n++].to = to;
+            from = 0xFFFFFFFFu;
+            to = 0;
+            i -= 24; // these eight again, as the first of the next part
+            continue;
+        }
+        from = lo;
+        to = hi;
+    }
+    e->cull_part[n].idx_end = e->nidx;
+    e->cull_part[n].from = from;
+    e->cull_part[n++].to = to;
+    e->cull_parts = n;
+    return true;
+}
+
 // Keeps what the culling needs of the list just converted into vc_stage.
 static void cull_keep(VcEntry* e, const VtxLayout* l, u32 idx_at)
 {
@@ -4819,8 +4884,8 @@ static void cull_keep(VcEntry* e, const VtxLayout* l, u32 idx_at)
     float* d;
 
     e->cull_pos = 0;
-    if (cull_arena == NULL || e->family != DEV_PRIM_TRIANGLES || e->nidx < CULL_MIN_IDX || e->nverts > CULL_MAX_VERTS ||
-        (l->attrs & (1u << VA_MIDX_A)) || (l->attr[VA_POS].type != VTX_F32 && l->attr[VA_POS].type != VTX_S16)) {
+    if (cull_arena == NULL || e->family != DEV_PRIM_TRIANGLES || e->nidx < CULL_MIN_IDX || (l->attrs & (1u << VA_MIDX_A)) ||
+        (l->attr[VA_POS].type != VTX_F32 && l->attr[VA_POS].type != VTX_S16) || !cull_split(e, (const u16*) (vc_stage + idx_at))) {
         return;
     }
     if (cull_at + size > CULL_ARENA) {
@@ -4863,7 +4928,7 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
 {
     static CullJob jobs[2 * SPUJOB_RING];
     static u32 next;
-    u32 phase = s->bp[0x7F] & 0xFF, cull = (s->bp[0x00] >> 14) & 3, io, seq;
+    u32 phase = s->bp[0x7F] & 0xFF, cull = (s->bp[0x00] >> 14) & 3, io, seq, part, begin = 0;
     const float (*eye)[4] = (const float (*)[4]) vc[C_MTX + (int) vc[C_MIDX][0]];
     float m[3][4], m2[3][4], face;
     bool two = false;
@@ -4913,34 +4978,37 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
     if (out == NULL) {
         return 0;
     }
-    // Twice the queue's length: a slot is never written while its job may still be read.
-    j = &jobs[next++ % (2 * SPUJOB_RING)];
-    j->pos_ea = e->cull_pos;
-    j->nverts = e->nverts;
-    j->idx_ea = e->cull_idx;
-    j->nidx = e->nidx;
-    j->out_ea = (u32) (uintptr_t) out;
-    j->face = face;
-    memcpy(j->m, m, sizeof(m));
-    j->twin = two;
-    {
-        // Solid: tested against the depth (nearer wins) and written to it, not mixed, every pixel kept.
+    for (part = 0; part < e->cull_parts; part++) {
+        // Solid: tested against the depth (nearer wins) and written to it, not mixed. Cut-outs: as leaves.mode says.
         const u32 z = s->bp[0x40], c = s->bp[0x41], at = s->bp[0xF3];
+        const u32 from = e->cull_part[part].from, end = e->cull_part[part].idx_end;
 
-        j->sort = (ps3_opt_trisort > 2 ? tri_ab : ps3_opt_trisort) && (z & 0x11) == 0x11 && ((z >> 1) & 7) == 3 &&
-                  (c & 3) == 0 && ((at >> 16) & 7) == 7 && ((at >> 19) & 7) == 7;
+        // Twice the queue's length: a slot is never written while its job may still be read.
+        j = &jobs[next++ % (2 * SPUJOB_RING)];
+        j->pos_ea = e->cull_pos + from * 16;
+        j->nverts = e->cull_part[part].to - from;
+        j->base = from;
+        j->idx_ea = e->cull_idx + begin * 2;
+        j->nidx = end - begin;
+        j->out_ea = (u32) (uintptr_t) out + begin * 2;
+        j->face = face;
+        memcpy(j->m, m, sizeof(m));
+        j->twin = two;
+        j->sort = ps3_opt_trisort && (z & 0x11) == 0x11 && ((z >> 1) & 7) == 3 && (c & 3) == 0 &&
+                  ((((at >> 16) & 7) == 7 && ((at >> 19) & 7) == 7) || (leaves.mode & 1) != 0);
+        if (two) {
+            memcpy(j->m2, m2, sizeof(m2));
+        }
+        memset(&job, 0, sizeof(job));
+        job.type = SPUJOB_CULL;
+        job.a[0] = (u32) (uintptr_t) j;
+        seq = ps3_spujob_submit(SPUQ_GP, &job);
+        if (seq == 0) {
+            return 0;
+        }
+        cull_seq = seq;
+        begin = end;
     }
-    if (two) {
-        memcpy(j->m2, m2, sizeof(m2));
-    }
-    memset(&job, 0, sizeof(job));
-    job.type = SPUJOB_CULL;
-    job.a[0] = (u32) (uintptr_t) j;
-    seq = ps3_spujob_submit(SPUQ_GP, &job);
-    if (seq == 0) {
-        return 0;
-    }
-    cull_seq = seq;
     ps3_cull_draws++;
     e->cull_frame = gx_frame;
     e->cull_io = io;
@@ -5576,9 +5644,16 @@ static bool call_list(GpState* s, u32 paddr, const u8* list, u32 size, u32* draw
     bind_attribs(l, (vc_mem_off + e->off) | DEV_LOCAL);
     before_rsx_draw();
     {
-        u32 culled = cull_draw(s, e);
+        const u32 culled = cull_draw(s, e), at = culled != 0 ? culled : (vc_mem_off + e->off + e->idx_at) | DEV_LOCAL;
+        const FpEntry* const cut = e->family == DEV_PRIM_TRIANGLES ? cutout_of(s, e->nidx) : NULL;
 
-        dev_draw_indexed(e->family, culled != 0 ? culled : (vc_mem_off + e->off + e->idx_at) | DEV_LOCAL, e->nidx);
+        if (cut != NULL) {
+            cutout_first(cut);
+            dev_draw_indexed(e->family, at, e->nidx);
+            stats.rsx_draws++;
+            cutout_second(cutout_alpha(s));
+        }
+        dev_draw_indexed(e->family, at, e->nidx);
     }
     stats.rsx_draws++;
     e->frame = frame;
@@ -6257,21 +6332,28 @@ static void final_pass(void)
     tex_forget();
 }
 
-// The glow's first picture, straight from the EFB (shaders/bright.fcg). It took a copy of the whole screen, a pass over half
-// of it and a smaller copy: some 1.5 ms at 1080p, in every place with glow.
-volatile int ps3_opt_bright = 1; // for the painter
+// The glow's first picture (shaders/bright.fcg), from the half-size copy of the screen that waits for a reader (copy_late).
+// Straight from the EFB it is one pass less, but took the PS3 2.0 ms: reading memory with samples in wide steps costs as
+// much as reading all of it. The copy takes 1.1 ms, and other readers share it.
+volatile int ps3_opt_bright = 1; // for the painter; 2 (lab): straight from the EFB
 static bool bright_next;         // GXPs3Mark 12: the next copy is this pass
 static u32 bright_point;
+static TexEntry* screen_copy;    // the last copy that waited, and its GX frame
+static u32 screen_copy_frame;
 extern const u8 bright_fpo[];
 
-static bool bright_pass(const DevTarget* dst)
+static bool bright_pass(const DevTarget* dst, const TexEntry* half)
 {
     static FpEntry fp;
     static int made;
     static const float clip[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
     const float scale[4] = { dst->width * 0.5f, dst->height * -0.5f, 0.5f, 0.0f };
     const float offset[4] = { dst->width * 0.5f, dst->height * 0.5f, 0.5f, 0.0f };
-    const float w = (float) scale_x(608) / (float) efb_w, h = (float) scale_y(448) / (float) efb_h;
+    const float w = half != NULL ? 1.0f : (float) scale_x(608) / (float) efb_w;
+    const float h = half != NULL ? 1.0f : (float) scale_y(448) / (float) efb_h;
+    // A pixel here is 4x4 of the picture: between its two left and its two right columns, the middle lines. Of the copy it
+    // is 2x2: its left and its right column, between the lines.
+    const float side = half != NULL ? 0.5f / (float) half->tex_w : 1.0f / (float) efb_w;
     FinalVertex* q;
     DevTexture t;
     u32 io;
@@ -6293,9 +6375,8 @@ static bool bright_pass(const DevTarget* dst)
         q[i].pos[1] = clip[i][1];
         q[i].pos[2] = 0.5f;
         q[i].pos[3] = 1.0f;
-        // A pixel here is 4x4 of the picture: between its two left and its two right columns, the middle lines.
-        q[i].tc[0][0] = u - 1.0f / (float) efb_w;
-        q[i].tc[0][2] = u + 1.0f / (float) efb_w;
+        q[i].tc[0][0] = u - side;
+        q[i].tc[0][2] = u + side;
         q[i].tc[0][1] = q[i].tc[0][3] = v;
         q[i].tc[1][0] = (float) bright_point / -255.0f;
     }
@@ -6309,10 +6390,10 @@ static bool bright_pass(const DevTarget* dst)
     dev_color_mask(true, true);
     dev_cull(false, false);
     memset(&t, 0, sizeof(t));
-    t.offset = efb_target.color_offset;
-    t.pitch = efb_target.color_pitch;
-    t.width = (u16) (efb_w * (efb_target.samples > 1 ? 2 : 1));
-    t.height = (u16) (efb_h * (efb_target.samples == 4 ? 2 : 1));
+    t.offset = half != NULL ? half->offset : efb_target.color_offset;
+    t.pitch = half != NULL ? half->pitch : efb_target.color_pitch;
+    t.width = (u16) (half != NULL ? half->tex_w : efb_w * (efb_target.samples > 1 ? 2 : 1));
+    t.height = (u16) (half != NULL ? half->tex_h : efb_h * (efb_target.samples == 4 ? 2 : 1));
     t.levels = 1;
     t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
     t.min_filter = t.mag_filter = DEV_FILTER_LINEAR;
@@ -6495,6 +6576,8 @@ static void efb_copy(GpState* s)
                     e->copy_read = false;
                     e->copy_to = 0;
                     copy_waiting = true;
+                    screen_copy = e;
+                    screen_copy_frame = gx_frame;
                     tex_forget();
                     ps3_prof_lap(PROF_COPY, &start);
                     return;
@@ -6509,11 +6592,20 @@ static void efb_copy(GpState* s)
                     twin_skipped[0]++;
                 }
                 {
+                    const TexEntry* half_of = NULL;
                     DevSkip skip;
 
+                    if (bright && ps3_opt_bright == 1 && screen_copy != NULL && screen_copy_frame == gx_frame && screen_copy->used &&
+                        screen_copy->efb && screen_copy->width == 304 && screen_copy != e) {
+                        if (screen_copy->late_fp != NULL) {
+                            copy_late(screen_copy);
+                        }
+                        screen_copy->copy_read = true;
+                        half_of = screen_copy;
+                    }
                     dev_skip_begin(&skip);
                     // GX_CTF_R8 is the map (d_map_path.cpp), read back with a palette.
-                    if (!bright || !bright_pass(&t)) {
+                    if (!bright || !bright_pass(&t, half_of)) {
                         copy_pass(&t, sx, sy, sw, sh, fp, half, depth, !depth && (intensity || fmt != 8));
                     }
                     e->copy_cur = twin.cur;
@@ -7806,9 +7898,51 @@ static void load_single(void)
 // is past a frame; and, uncapped, whether a frame may have a second picture in between: three have to fit in a game frame.
 #define PACE_STAMP 520
 static u32 pace_frame, pace_read, pace_pics[4];
-static struct { uint64_t end; u32 samples, level; } pace_of[4]; // end: what the last stamp's slot held before
+static struct { uint64_t end; u32 samples, level, leaves, leaves_n; } pace_of[4]; // end: what the last stamp's slot held before
 static u32 pace_pic_us; // smoothed; 0 not known
 static int pace_two;
+
+// How to draw leaves: the four ways in turn, a picture each, and then the fastest for two minutes. What hides a pixel
+// early on the RSX, and what that saves, only its own time tells.
+#define LEAVES_LEAST 6000 // indices a frame, or it says nothing about leaves
+#define LEAVES_TRIAL 100  // pictures' times for each way
+static void leaves_step(u32 us, u32 mode, u32 n)
+{
+    u32 i, best = 0;
+
+    if (ps3_opt_cutout >= 0 || n < LEAVES_LEAST) {
+        return;
+    }
+    if (leaves.hold != 0) {
+        leaves.hold--;
+        return;
+    }
+    leaves.us[mode] += us;
+    leaves.count[mode]++;
+    for (i = 0; i < 4; i++) {
+        if (leaves.count[i] < LEAVES_TRIAL) {
+            return;
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        leaves.us[i] /= leaves.count[i];
+        best = leaves.us[i] < leaves.us[best] ? i : best;
+    }
+    ps3_log("backend: leaves (%u indices now): a picture as ever %u us, sorted %u, in two passes %u, both %u: takes %u\n", n,
+            leaves.us[0], leaves.us[1], leaves.us[2], leaves.us[3], best);
+    memset(&leaves, 0, sizeof(leaves));
+    leaves.mode = best;
+    leaves.hold = 3600;
+}
+
+// The next frame's recording begins.
+static void leaves_next(void)
+{
+    static const u8 turn[4] = { 1, 3, 0, 2 };
+
+    leaves.n = 0;
+    leaves.mode = ps3_opt_cutout >= 0 ? (u32) ps3_opt_cutout & 3 : leaves.hold != 0 ? leaves.mode : turn[leaves.mode];
+}
 
 static void pace_measure(void)
 {
@@ -7833,6 +7967,7 @@ static void pace_measure(void)
         sum /= pace_pics[f];
         pace_pic_us = pace_pic_us == 0 ? sum : (pace_pic_us * 3 + sum) / 4;
         load_step(sum, pace_of[f].samples, pace_of[f].level);
+        leaves_step(sum, pace_of[f].leaves, pace_of[f].leaves_n);
     }
     pace_pics[pace_frame % 4] = 0;
     // Uncapped: as many pictures as the RSX has room for. A 33.3 ms frame holds 2 (60 a second) or 3 (90); in
@@ -7858,6 +7993,8 @@ static void pace_stamp(bool end)
         if (end) {
             pace_of[f].end = dev_stamp_read(PACE_STAMP + f * 6 + pace_pics[f] * 2 + 1);
             pace_of[f].samples = aa.on ? aa.samples : 1;
+            pace_of[f].leaves = leaves.mode;
+            pace_of[f].leaves_n = leaves.n;
             pace_of[f].level = pace_level;
         }
         dev_stamp(PACE_STAMP + f * 6 + pace_pics[f] * 2 + end);
@@ -7989,6 +8126,7 @@ static void twin_frame(u32 xfb)
     }
     after_present();
     twin.recording = true;
+    leaves_next();
     ps3_tl('G', "twin done");
     {
         uint64_t t1 = ps3_prof_now();

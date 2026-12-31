@@ -1,4 +1,4 @@
-// The glow's first step (rsx_backend.c bright_pass): the picture straight into a quarter of its width and height, only
+// The glow's first step (rsx_backend.c bright_pass): the picture's half-size copy into a quarter of its width and height, only
 // what is bright. The GameCube copied the whole screen, drew the bright of it at half the size and copied that smaller.
 // Two reads, each the mean of 2x2 texels, and what is over the threshold of each: colour * (r/4 + g/4 + b/2 - point).
 //   at.xy, at.zw: the two places;  low.x: -point
