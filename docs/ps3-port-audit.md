@@ -544,8 +544,13 @@ shadow map takes about 930 at 1080p.
 picture in heavy views of Hyrule Field, over the 16.7 there are. Of that the
 minimap took 1.0 ms, the shadow maps 1.1, each of two half-size copies of the
 screen 1.1, the bloom's last blend 0.8 to 1.0 and the camera's motion blur up
-to 1.4. The first copy and the motion blur are now left out at load level 2,
-outside cutscenes. What the changes save is still to be measured.
+to 1.4. The motion blur is now left out at load level 2, outside cutscenes.
+
+The first copy must stay. Left out at load level 2, the water and the heat haze
+read the copy of the picture before, which has them in it already: they grew
+over themselves into smears and white. The next log showed the rest: the
+minimap 0.87 ms, the shadow maps 0.51 to 0.67, and the final pass 1.95, with
+the resolve in it.
 
 ## 5. Custom package artwork
 
