@@ -6,7 +6,7 @@
 #include "job_spu.h"
 
 #define BATCH 64
-#define TAG 2
+#define TAG 9
 
 typedef vector float vf;
 typedef vector double vd;

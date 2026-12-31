@@ -438,7 +438,7 @@ void ps3_gp_wait_job(uint32_t seq)
     }
 }
 
-// The same for the matrices' SPU (SPUQ_MTX).
+// The same for the matrices (SPUQ_MTX).
 static uint32_t gp_mtx_waits, gp_mtx_wait_ticks;
 uint32_t ps3_mtx_stat[4]; // J3DShapeMtx.cpp: matrices on the SPU, on the main thread, checked, wrong
 void ps3_gp_wait_mtx(uint32_t seq)
@@ -665,7 +665,7 @@ void ps3_perf_heartbeat(void)
             uint32_t vx_busy, vx_jobs, vx_errors;
 
             for (int q = 0; q < SPUQ_COUNT; ++q) {
-                static const char* const names[] = { "general", "audio", "cull", "twin", "matrix/movie" };
+                static const char* const names[] = { "general", "audio", "cull", "twin", "matrix", "movie", "movie 2" };
                 SpuDmaStats dma;
 
                 ps3_spujob_dma_stats(q, &dma);
@@ -678,13 +678,16 @@ void ps3_perf_heartbeat(void)
             vx_worker_stats(&vx_busy, &vx_jobs, &vx_errors);
             #define US_SECOND(us) ((unsigned)((us) * 1000ull * tb_ms / span))
             printf("perf %u: SPE work us/s (jobs in window): jobs %u (%u), audio %u (%u), cull %u (%u), "
-                   "twin %u (%u), matrix/movie %u (%u), vertex %u (%u); vertex errors %u total\n", n,
+                   "twin %u (%u), matrix %u (%u), movie %u (%u), vertex %u (%u); vertex errors %u total; "
+                   "PPU handing them out %u\n", n,
                    US_SECOND(spu_busy[SPUQ_MAIN]), spu_jobs[SPUQ_MAIN],
                    US_SECOND(spu_busy[SPUQ_AUDIO]), spu_jobs[SPUQ_AUDIO],
                    US_SECOND(spu_busy[SPUQ_GP]), spu_jobs[SPUQ_GP],
                    US_SECOND(spu_busy[SPUQ_TWIN]), spu_jobs[SPUQ_TWIN],
                    US_SECOND(spu_busy[SPUQ_MTX]), spu_jobs[SPUQ_MTX],
-                   US_SECOND(vx_busy), vx_jobs, vx_errors);
+                   US_SECOND(spu_busy[SPUQ_MOVIE] + spu_busy[SPUQ_MOVIE2]),
+                   spu_jobs[SPUQ_MOVIE] + spu_jobs[SPUQ_MOVIE2],
+                   US_SECOND(vx_busy), vx_jobs, vx_errors, US_SECOND(ps3_spujob_submit_us()));
             #undef US_SECOND
             ps3_thp_profile_report(n, span, tb_ms);
 
@@ -794,7 +797,7 @@ void ps3_perf_heartbeat(void)
                 busy_us = spu_busy[SPUQ_MTX];
                 jobs = spu_jobs[SPUQ_MTX];
                 errors = spu_errors[SPUQ_MTX];
-                printf("perf %u: matrix SPU: per frame %u jobs including movie decode, %u matrices, %u us (%u matrices on the main thread); %u "
+                printf("perf %u: matrix SPU: per frame %u jobs, %u matrices, %u us (%u matrices on the main thread); %u "
                        "errors; the GP waited %u times, %u us; checked %u, %u wrong\n", n, jobs / f, ps3_mtx_stat[0] / f,
                        busy_us / f, ps3_mtx_stat[1] / f, errors, gp_mtx_waits / f,
                        (unsigned)(gp_mtx_wait_ticks * 1000ull / tb_ms / f), ps3_mtx_stat[2], ps3_mtx_stat[3]);

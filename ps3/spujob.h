@@ -1,5 +1,6 @@
-// The work queue between the PPU and the port's job SPU (ps3/spujob.c, ps3/spu/job_main.c). Jobs are work the
-// PPU's two hardware threads have no time for: the first is the grass (ps3/spu/job_grass.c). Both sides are
+// The work queues between the PPU and the port's SPU programs (ps3/spujob.c, ps3/spu/job_main.c). Jobs are work the
+// PPU's two hardware threads have no time for. The audio mixer has an SPU of its own; the others share theirs through
+// libspumars' job queues, so an SPU that finished one kind of job takes the next of any kind. Both sides are
 // big-endian; stdint types only. Every address is below 4 GB and every block the SPU reads or writes is 16-byte
 // aligned with a size that is a multiple of 16 (MFC transfers).
 #ifndef PS3_SPUJOB_H
@@ -12,12 +13,12 @@
 enum {
     SPUJOB_NOP = 0,
     SPUJOB_GRASS = 1, // a[0]: a GrassJob's address
-    SPUJOB_AUDIO = 2, // a[0]: an AudioJob's address (the audio SPU only)
+    SPUJOB_AUDIO = 2, // a[0]: an AudioJob's address (SPUQ_AUDIO only)
     SPUJOB_CULL = 3,  // a[0]: a CullJob's address
     SPUJOB_PTCL = 5,  // a[0]: a PtclJob's address
     SPUJOB_MTX = 6,   // a[0]: a MtxJob's address
     SPUJOB_THP = 7,   // a[0]: a ThpJob's address
-    SPUJOB_TWIN = 4,  // a[0]: a TwinJob's address, a[1]: its TwinResult's (twin.h; the twin SPU only)
+    SPUJOB_TWIN = 4,  // a[0]: a TwinJob's address, a[1]: its TwinResult's (twin.h; SPUQ_TWIN only)
 };
 
 typedef struct SpuJob {
@@ -31,7 +32,8 @@ typedef struct SpuDmaStats {
     uint32_t commands, get_bytes, put_bytes, wait_ticks;
 } SpuDmaStats;
 
-// The PPU writes the first 128 bytes, the SPU the second, so neither transfer overwrites the other's line.
+// The audio mixer's queue. The PPU writes the first 128 bytes, the SPU the second, so neither transfer overwrites the
+// other's line.
 typedef struct SpuJobShared {
     uint32_t ring_ea;
     uint32_t head; // jobs queued
@@ -41,10 +43,24 @@ typedef struct SpuJobShared {
     uint32_t tail; // jobs finished
     uint32_t errors;
     uint32_t busy_us; // time spent in jobs
+    uint32_t pad0;
+    SpuDmaStats dma;
+    uint32_t spu_pad[24];
+} __attribute__((aligned(128))) SpuJobShared;
+
+// What a shared SPU's job finds in its descriptor, and what it leaves when it is done: seq, written last.
+typedef struct SpuJobCall {
+    uint32_t a[4];
+    uint32_t options, done_ea, seq, pad;
+} SpuJobCall;
+
+typedef struct SpuDone {
+    uint32_t ticks, errors;
     uint32_t cull_in, cull_kept; // triangles
     SpuDmaStats dma;
-    uint32_t spu_pad[23];
-} __attribute__((aligned(128))) SpuJobShared;
+    uint32_t pad[7];
+    uint32_t seq;
+} __attribute__((aligned(64))) SpuDone;
 
 // Compressed movie frame in main memory and three GX I8 planes. The decoder writes one MCU row per DMA.
 #define THP_SPU_INPUT_MAX (96u * 1024u)
@@ -172,6 +188,7 @@ typedef struct AudioJob {
 
 // ---- Triangle culling -----------------------------------------------------------------------------------------------
 #define CULL_MAX_VERTS 8704
+#define CULL_SCRATCH 216320 // spu/job_cull.c Room
 typedef struct CullJob {
     uint32_t pos_ea, nverts; // four floats each: x, y, z, 1
     uint32_t idx_ea, nidx;   // 16-bit, three a triangle
@@ -183,23 +200,31 @@ typedef struct CullJob {
     float m2[3][4];          // the same for the in-between frame
 } __attribute__((aligned(128))) CullJob;
 
-// Each queue has its own SPU thread. The movie decoder can borrow the matrix and general workers.
-enum { SPUQ_MAIN = 0, SPUQ_AUDIO = 1, SPUQ_GP = 2, SPUQ_TWIN = 3, SPUQ_MTX = 4, SPUQ_COUNT };
+// Each queue numbers its jobs and counts them done in that order, on whichever SPU and in whichever order they ran.
+// Jobs of one queue may run side by side, except the twin's. One thread submits to a queue.
+enum {
+    SPUQ_MAIN = 0, // grass, particles
+    SPUQ_AUDIO = 1,
+    SPUQ_GP = 2, // culling
+    SPUQ_TWIN = 3,
+    SPUQ_MTX = 4,
+    SPUQ_MOVIE = 5, // two pictures at a time, a queue each
+    SPUQ_MOVIE2 = 6,
+    SPUQ_COUNT
+};
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-// Starts both SPU threads. Once, before the threads that use them.
+// Starts the SPUs. Once, before the threads that use them.
 void ps3_spujob_init(void);
 // The way out to the XMB: stops every SPU thread group the game started.
 void ps3_spu_stop_all(void);
 // PPU side. 0 when there is none (the caller does the work itself).
 // Returns the job's sequence number for ps3_spujob_wait.
 uint32_t ps3_spujob_submit(int q, const SpuJob* job);
-// Movie work runs only on an empty queue and excludes other submissions until its result is known.
-uint32_t ps3_spujob_start_thp(int q, const ThpJob* job);
-// Wait only until the submission's deadline. On timeout, quarantine the worker for this session.
-int ps3_spujob_finish_thp(int q, uint32_t seq, uint64_t deadline_us);
+// Waits until the job is done or the system time is deadline_us. 1 when it is done; if not, the queue takes no more jobs.
+int ps3_spujob_wait_until(int q, uint32_t seq, uint64_t deadline_us);
 // Until the job with that number has finished.
 void ps3_spujob_wait(int q, uint32_t seq);
 // The same for a thread that should give its time away: asleep for as long as the last job took, then in short steps.
@@ -209,6 +234,8 @@ int ps3_spujob_done(int q, uint32_t seq);
 // Triangles the culling read and kept since the last call.
 void ps3_spujob_cull_stats(uint32_t* in, uint32_t* kept);
 void ps3_spujob_stats(int q, uint32_t* busy_us, uint32_t* jobs, uint32_t* errors);
+// PPU microseconds spent handing jobs to the shared SPUs since the last call.
+uint32_t ps3_spujob_submit_us(void);
 void ps3_spujob_dma_stats(int q, SpuDmaStats* stats);
 void ps3_spujob_set_option(int q, uint32_t option, int enabled);
 #ifdef __cplusplus

@@ -162,8 +162,7 @@ default.
 The retry uses persistent, aligned DMA buffers and waits at most 150 ms
 for a movie job. A timeout reports the last completed SPE step and any
 queued exception, disables new work for that worker, and decodes the
-movie on the PPU. No matrix jobs can be outstanding behind the movie
-job. A normal XMB exit saves any active trace, and a filename collision
+movie on the PPU. A normal XMB exit saves any active trace, and a filename collision
 gets a numeric suffix.
 
 The console retry completed 45 comparable playback windows on the
@@ -172,11 +171,11 @@ pictures/s. The median window-average decode time was 43.8 ms on the PPU
 and 41.3 ms on the SPE. The matrix/movie worker used 78% of an SPE in the
 median window, and culling submitted zero jobs during either sample.
 
-Movie playback automatically borrows the matrix and general SPE workers
-and keeps two independent source frames in flight. Results retire in
+Movie playback keeps two independent source frames in flight, on two of
+the shared SPEs (see [SPE job queues](#spe-job-queues)). Results retire in
 disc order. Unsupported inputs and worker errors still use the PPU
-fallback. The `THP workers` log line reports each worker's completed jobs
-and service time, while `THP` reports new pictures drawn and empty
+fallback. The `THP workers` log line reports the completed jobs and service time
+of each of the two, while `THP` reports new pictures drawn and empty
 requests.
 
 The two-SPE console run reached a median of 29.9 new pictures/s over
@@ -191,6 +190,34 @@ already available and due. The console cadence test decoded all 3,778
 pictures on the two SPEs, with no skipped pictures, empty requests, or
 PPU fallback in `perf 44–108`. The 62 steady windows held 29.5–30.0 new
 pictures/s and the movie returned to the title.
+
+#### SPE job queues
+
+Audio mixing and vertex conversion each have an SPE of their own. The
+other four belong to libspumars (PSL1GHT, pinned in `tools/setup.sh`),
+which runs three job queues on them:
+
+| Queue | Jobs | SPEs at most |
+| --- | --- | --- |
+| short | matrices, culling, particles, grass | 4 |
+| twin | the in-between picture, one after the other | 1 |
+| movie | THP pictures | 2 |
+
+Before, each kind of job had an SPE that did nothing else. Now an SPE
+that finishes one job takes the next of any kind, so jobs of one kind
+run side by side and a new kind needs no SPE of its own.
+
+- `ps3/spujob.c` still numbers the jobs of each of our queues. A number
+  counts as done once all before it are done too, in whichever order
+  they ran, so the callers did not change.
+- Each kind is a program of its own (`ps3_add_job` in
+  `ps3/CMakeLists.txt`). Its variables are cleared before each run. What
+  must last goes to main memory, as the twin's `twin_state` does. Large
+  buffers that need no clearing go in the scratch area, as the culling's
+  do.
+- A job has about 232 KB of local store for program, buffers and stack.
+- The mixer stays outside the queues: a long job could hold it up.
+- `perf`: `SPE work` ends with the PPU time spent handing out jobs.
 
 #### Title music after Restart
 

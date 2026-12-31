@@ -727,18 +727,18 @@ static void history(uint32_t rec)
     }
 }
 
-static uint32_t bad_recs; // the recording whose history is not there: its job failed
+uint32_t twin_bad_recs; // kept in main memory between jobs (job_main.c): the recording whose history is not there: its job failed
 static int finish(uint32_t res_ea, int making, uint32_t status)
 {
     uint32_t i;
 
     res.status = status;
     if (status != TWIN_OK) {
-        bad_recs = j.now.recs_ea;
+        twin_bad_recs = j.now.recs_ea;
         first[0] = 0x00020000u; // return
         first[1] = first[2] = first[3] = 0;
-    } else if (bad_recs == j.now.recs_ea) {
-        bad_recs = 0;
+    } else if (twin_bad_recs == j.now.recs_ea) {
+        twin_bad_recs = 0;
     }
     if (status == TWIN_OK && making) {
         for (i = 0; i < j.nsame && i < 8; i++) {
@@ -778,7 +778,7 @@ int job_twin(uint32_t job_ea, uint32_t res_ea)
     if (j.now.count > TWIN_MAX_RECS || j.before.count > TWIN_MAX_RECS || j.now.count == 0) {
         return finish(res_ea, 0, TWIN_E_RECS);
     }
-    if (j.out_ea != 0 && (!making || j.before.recs_ea == bad_recs)) {
+    if (j.out_ea != 0 && (!making || j.before.recs_ea == twin_bad_recs)) {
         // Nothing to compare with: only this one's history.
         making = 0;
         no_old = 1;
@@ -912,7 +912,7 @@ int job_twin(uint32_t job_ea, uint32_t res_ea)
     res.t_all = t_start - TICKS();
     if (no_old && !failed) {
         // The history is good again, the picture is not made.
-        bad_recs = 0;
+        twin_bad_recs = 0;
         res.status = TWIN_E_RECS;
         job_put(&res, res_ea, sizeof(res));
         first[0] = 0x00020000u;

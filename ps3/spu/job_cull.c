@@ -10,27 +10,31 @@
 typedef vec_float4 V;
 typedef vec_uchar16 B;
 
-#define POS_CHUNK 1024
+#define POS_CHUNK 512
 #define IDX_CHUNK 8160 // whole triangles, a multiple of 16 bytes
 
 static CullJob c __attribute__((aligned(128)));
-static V pos[POS_CHUNK] __attribute__((aligned(128)));
-static V clip[CULL_MAX_VERTS] __attribute__((aligned(128))); // x, y, w, -
-static uint8_t code[CULL_MAX_VERTS];
 // Triangles the first of two matrices shows, a bit each (more than this: the second is not looked at, all stay).
 #define SEEN_TRIS 65536
-static uint8_t seen[SEEN_TRIS / 8];
-static uint16_t idx[IDX_CHUNK] __attribute__((aligned(128)));
-static uint16_t out[IDX_CHUNK + 8] __attribute__((aligned(128)));
-
-static uint16_t ordered[IDX_CHUNK] __attribute__((aligned(128)));
-static uint8_t bin[IDX_CHUNK / 3 + 1]; // each triangle's distance: 4 steps to a doubling
-
+typedef struct Room {
+    V pos[POS_CHUNK];
+    V clip[CULL_MAX_VERTS]; // x, y, w, -
+    uint16_t idx[IDX_CHUNK] __attribute__((aligned(128)));
+    uint16_t out[IDX_CHUNK + 8] __attribute__((aligned(128)));
+    uint16_t ordered[IDX_CHUNK] __attribute__((aligned(128)));
+    uint8_t code[CULL_MAX_VERTS];
+    uint8_t seen[SEEN_TRIS / 8];
+    uint8_t bin[IDX_CHUNK / 3 + 1]; // each triangle's distance: 4 steps to a doubling
+} __attribute__((aligned(128))) Room;
+_Static_assert(sizeof(Room) <= CULL_SCRATCH, "the culling's room");
 uint32_t cull_in, cull_kept;
 
 // The first n of out[] by their bins, as they came within one.
-static const uint16_t* by_distance(uint32_t n)
+static const uint16_t* by_distance(Room* room, uint32_t n)
 {
+    const uint16_t* const out = room->out;
+    const uint8_t* const bin = room->bin;
+    uint16_t* const ordered = room->ordered;
     uint16_t at[64];
     uint32_t i, sum = 0;
 
@@ -72,6 +76,14 @@ int job_cull(uint32_t ea)
     const V tol = spu_splats(1e-5f);
     uint32_t v, i, n, done, written = 0, fill = 0, pass, last;
     V c0, c1, c2, c3, face;
+    Room* const room = (Room*) job_scratch;
+    V* const pos = room->pos;
+    V* const clip = room->clip;
+    uint8_t* const code = room->code;
+    uint8_t* const seen = room->seen;
+    uint8_t* const bin = room->bin;
+    uint16_t* const idx = room->idx;
+    uint16_t* const out = room->out;
 
     job_get(&c, ea, sizeof(c));
     if (c.nverts == 0 || c.nverts > CULL_MAX_VERTS || c.nidx % 3 != 0) {
@@ -79,7 +91,7 @@ int job_cull(uint32_t ea)
     }
     last = c.twin && c.nidx / 3 <= SEEN_TRIS ? 1 : 0;
     if (last) {
-        memset(seen, 0, sizeof(seen));
+        memset(seen, 0, sizeof(room->seen));
     }
     face = spu_splats(c.face);
     for (pass = 0; pass <= last; pass++) {
@@ -147,7 +159,7 @@ int job_cull(uint32_t ea)
             out[fill + 2] = (uint16_t) ic;
             fill += keep & 1 ? 3 : 0;
             if (fill == IDX_CHUNK) {
-                job_put(c.sort ? by_distance(fill) : out, c.out_ea + written * 2, IDX_CHUNK * 2);
+                job_put(c.sort ? by_distance(room, fill) : out, c.out_ea + written * 2, IDX_CHUNK * 2);
                 written += IDX_CHUNK;
                 fill = 0;
             }
@@ -157,7 +169,7 @@ int job_cull(uint32_t ea)
     cull_in += c.nidx / 3;
     cull_kept += (written + fill) / 3;
     if (c.sort && fill != 0) {
-        memcpy(out, by_distance(fill), fill * 2);
+        memcpy(out, by_distance(room, fill), fill * 2);
     }
     while (written < c.nidx) {
         uint32_t left = c.nidx - written;

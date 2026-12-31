@@ -1,4 +1,5 @@
-// PPU side of the job SPU: one SPU thread that runs the jobs of ps3/spujob.h in order.
+// PPU side of the job SPUs (ps3/spujob.h): the audio mixer's own SPU thread, and libspumars, which runs the jobs of all
+// other queues on the SPUs they share.
 #include "spujob.h"
 
 #include <stdbool.h>
@@ -6,25 +7,98 @@
 #include <string.h>
 
 #include <lv2/spu.h>
-#include <sys/event.h>
 #include <sys/spu.h>
 #include <sys/systime.h>
-#include <sys/thread.h>
 
-// bin2s names the embedded SPU ELF after its file.
-extern const unsigned char job_spu_bin[], cull_spu_bin[], twin_spu_bin[], audio_spu_bin[];
+#include <mars/context.h>
+#include <mars/jq.h>
 
-static SpuJobShared shared_q[SPUQ_COUNT];
-static SpuJob ring_q[SPUQ_COUNT][SPUJOB_RING];
-static int state_q[SPUQ_COUNT]; // 0 not started, 1 running, -1 failed
-static int submit_lock[SPUQ_COUNT];
-static bool movie_busy[SPUQ_COUNT];
-static sys_event_queue_t movie_exceptions[SPUQ_COUNT];
+#include "context_internal.h" // the SPU thread group, for the way out
 
-static sysSpuImage image, cull_image, twin_image, audio_image;
+// The console gives a game six SPUs: one mixes audio, one converts vertices (melee-ps3's vxjob_cell.c).
+#define SHARED_SPUS 4
 
-// Every SPU thread group the game starts (ours, the vertex program's, the audio program's): the way out to the XMB
-// stops them all, as a process that exits with SPU groups still running never gets back to the XMB.
+static sys_spu_group_t audio_group;
+static SpuJobShared audio_shared;
+static SpuJob audio_ring[SPUJOB_RING];
+
+// ---- The shared SPUs ----------------------------------------------------------------------------------------------
+MARS_JOB_TYPE(JobDesc, 80);
+_Static_assert(MARS_JOB_HEADER_SIZE + sizeof(SpuJobCall) == 80, "a job's descriptor");
+
+enum { RUN_SHORT, RUN_TWIN, RUN_MOVIE, RUN_COUNT };
+static const struct { const char* name; marsJqParams p; } run_params[RUN_COUNT] = {
+    // A job starts behind a running one only when no SPU is free: one at a time, nothing taken ahead.
+    [RUN_SHORT] = { "short", { .depth = 512, .num_spus = SHARED_SPUS, .priority = 128 } },
+    // Each needs what the last one left.
+    [RUN_TWIN] = { "twin", { .depth = 16, .num_spus = 1, .priority = 200, .jobs_per_take = 1, .flags = MARS_JQ_FLAG_NO_PREFETCH } },
+    [RUN_MOVIE] = { "movie", { .depth = 16, .num_spus = 2, .priority = 64, .jobs_per_take = 1, .flags = MARS_JQ_FLAG_NO_PREFETCH } },
+};
+static marsContext* mars;
+static marsJqId runs[RUN_COUNT];
+
+#define PROGRAM(name) extern const unsigned char name##_bin[], name##_bin_end[]
+PROGRAM(job_mtx);
+PROGRAM(job_ptcl);
+PROGRAM(job_grass);
+PROGRAM(job_cull);
+PROGRAM(job_twin);
+PROGRAM(job_thp);
+extern const unsigned char audio_spu_bin[];
+
+static const struct { const unsigned char *elf, *end; uint32_t scratch, stack; } programs[] = {
+    [SPUJOB_GRASS] = { job_grass_bin, job_grass_bin_end, 0, 16384 },
+    [SPUJOB_CULL] = { job_cull_bin, job_cull_bin_end, CULL_SCRATCH, 8192 },
+    [SPUJOB_TWIN] = { job_twin_bin, job_twin_bin_end, 0, 16384 },
+    [SPUJOB_PTCL] = { job_ptcl_bin, job_ptcl_bin_end, 0, 16384 },
+    [SPUJOB_MTX] = { job_mtx_bin, job_mtx_bin_end, 0, 16384 },
+    [SPUJOB_THP] = { job_thp_bin, job_thp_bin_end, 0, 16384 },
+};
+#define PROGRAMS (sizeof(programs) / sizeof(programs[0]))
+static uint64_t program_ea[PROGRAMS];
+
+typedef struct Queue {
+    int state; // 0 not started, 1 running, -1 failed
+    uint32_t options;
+    uint32_t head, tail; // jobs submitted; done, with all before them
+    int lock;            // tail and what follows
+    uint64_t ticks;
+    uint32_t errors, cull_in, cull_kept;
+    SpuDmaStats dma;
+} Queue;
+static Queue queues[SPUQ_COUNT]; // (of the audio's: state only)
+static struct JobDesc descs[SPUQ_COUNT][SPUJOB_RING];
+static SpuDone done_q[SPUQ_COUNT][SPUJOB_RING];
+static uint32_t twin_state[4] __attribute__((aligned(16)));
+
+// libspumars allocates here, once and for good, instead of from the game's runtime heap (ps3/CMakeLists.txt).
+static uint8_t mars_memory[384 << 10] __attribute__((aligned(128)));
+static uint32_t mars_used;
+
+void* ps3_mars_memalign(size_t align, size_t size)
+{
+    const uint32_t at = (uint32_t) ((mars_used + align - 1) & ~(align - 1));
+
+    if (align > 128 || size > sizeof(mars_memory) || at > sizeof(mars_memory) - size) {
+        printf("spujob: no room for %u bytes of libspumars\n", (unsigned) size);
+        return NULL;
+    }
+    mars_used = at + (uint32_t) size;
+    return mars_memory + at;
+}
+
+void* ps3_mars_malloc(size_t size)
+{
+    return ps3_mars_memalign(16, size);
+}
+
+void ps3_mars_free(void* p)
+{
+    (void) p;
+}
+
+// Every SPU thread group the game starts (ours, the vertex program's): the way out to the XMB stops them all, as a
+// process that exits with SPU groups still running never gets back to the XMB.
 static sys_spu_group_t all_groups[16];
 static int all_count;
 
@@ -46,158 +120,193 @@ void ps3_spu_stop_all(void)
         printf("spujob: SPU group %d of %d stopped (%08x, %08x)\n", i + 1, all_count, (unsigned) r, (unsigned) d);
     }
     all_count = 0;
-    for (i = 0; i < SPUQ_COUNT; ++i) {
-        if (movie_exceptions[i] != 0) {
-            sysEventQueueDestroy(movie_exceptions[i], SYS_EVENT_QUEUE_FORCE_DESTROY);
-            movie_exceptions[i] = 0;
-        }
-    }
 }
 
-static bool start(int q)
+static bool start_audio(void)
 {
-    static sys_spu_group_t groups[SPUQ_COUNT];
-    static sys_spu_thread_t threads[SPUQ_COUNT];
+    static sysSpuImage image;
+    static sys_spu_thread_t thread;
     sysSpuThreadGroupAttribute gattr;
     sysSpuThreadAttribute tattr;
     sysSpuThreadArgument arg;
     s32 r;
 
-    shared_q[q].ring_ea = (uint32_t) (uintptr_t) ring_q[q];
+    audio_shared.ring_ea = (uint32_t) (uintptr_t) audio_ring;
+    r = sysSpuImageImport(&image, audio_spu_bin, SPU_IMAGE_PROTECT);
     sysSpuThreadGroupAttributeInitialize(gattr);
-    sysSpuThreadGroupAttributeName(gattr, "job_spu");
-    r = sysSpuThreadGroupCreate(&groups[q], 1, 100, &gattr);
+    sysSpuThreadGroupAttributeName(gattr, "audio_spu");
+    r = r != 0 ? r : sysSpuThreadGroupCreate(&audio_group, 1, 100, &gattr);
     sysSpuThreadAttributeInitialize(tattr);
-    sysSpuThreadAttributeName(tattr, "job_spu");
+    sysSpuThreadAttributeName(tattr, "audio_spu");
     sysSpuThreadArgumentInitialize(arg);
-    arg.arg0 = (u64) (uintptr_t) &shared_q[q];
-    r = r != 0 ? r : sysSpuThreadInitialize(&threads[q], groups[q], 0, q == SPUQ_TWIN ? &twin_image : q == SPUQ_GP ? &cull_image : q == SPUQ_AUDIO ? &audio_image : &image, &tattr, &arg);
-    if (r == 0 && (q == SPUQ_MTX || q == SPUQ_MAIN)) {
-        sys_event_queue_attr_t attr = {SYS_EVENT_QUEUE_FIFO, SYS_EVENT_QUEUE_PPU, "thp"};
-        if (sysEventQueueCreate(&movie_exceptions[q], &attr, SYS_EVENT_QUEUE_KEY_LOCAL, 4) == 0 &&
-            sysSpuThreadGroupConnectEvent(groups[q], movie_exceptions[q], SPU_THREAD_GROUP_EVENT_EXCEPTION) != 0) {
-            sysEventQueueDestroy(movie_exceptions[q], SYS_EVENT_QUEUE_FORCE_DESTROY);
-            movie_exceptions[q] = 0;
-        }
-    }
-    r = r != 0 ? r : sysSpuThreadGroupStart(groups[q]);
+    arg.arg0 = (u64) (uintptr_t) &audio_shared;
+    r = r != 0 ? r : sysSpuThreadInitialize(&thread, audio_group, 0, &image, &tattr, &arg);
+    r = r != 0 ? r : sysSpuThreadGroupStart(audio_group);
     if (r != 0) {
-        printf("spujob: SPU setup failed (%08x)\n", (unsigned) r);
+        printf("spujob: audio SPU setup failed (%08x)\n", (unsigned) r);
         return false;
     }
-    ps3_spu_group_add(groups[q]);
-    printf("spujob: SPU thread %d started\n", q);
+    ps3_spu_group_add(audio_group);
+    return true;
+}
+
+static bool start_shared(void)
+{
+    int r = marsContextCreate(&mars, SHARED_SPUS, 100, 2000), i;
+    uint32_t t;
+
+    if (r == MARS_SUCCESS) {
+        ps3_spu_group_add(mars->mpu_context->spu_thread_group);
+    }
+    for (i = 0; i < RUN_COUNT && r == MARS_SUCCESS; i++) {
+        r = marsJqCreate(mars, &runs[i], run_params[i].name, &run_params[i].p);
+    }
+    for (t = 0; t < PROGRAMS && r == MARS_SUCCESS; t++) {
+        if (programs[t].elf != NULL) {
+            r = marsJobProgramCreate(programs[t].elf, (uint32_t) (programs[t].end - programs[t].elf), &program_ea[t]);
+        }
+    }
+    if (r != MARS_SUCCESS) {
+        printf("spujob: libspumars setup failed (%d, at queue %d)\n", r, i);
+        return false;
+    }
+    printf("spujob: %d shared SPUs, %u KB for libspumars\n", SHARED_SPUS, (unsigned) mars_used >> 10);
     return true;
 }
 
 void ps3_spujob_init(void)
 {
-    s32 r;
     int q;
 
     // Several SPU users share one process; an error here only means it is set up already.
     sysSpuInitialize(6, 0);
-    r = sysSpuImageImport(&image, job_spu_bin, SPU_IMAGE_PROTECT);
-    if (r != 0) {
-        printf("spujob: sysSpuImageImport failed (%08x)\n", (unsigned) r);
-    }
+    queues[SPUQ_AUDIO].state = start_audio() ? 1 : -1;
+    const int state = start_shared() ? 1 : -1;
     for (q = 0; q < SPUQ_COUNT; q++) {
-        s32 e = q == SPUQ_TWIN    ? sysSpuImageImport(&twin_image, twin_spu_bin, SPU_IMAGE_PROTECT)
-                : q == SPUQ_GP    ? sysSpuImageImport(&cull_image, cull_spu_bin, SPU_IMAGE_PROTECT)
-                : q == SPUQ_AUDIO ? sysSpuImageImport(&audio_image, audio_spu_bin, SPU_IMAGE_PROTECT)
-                                  : r;
-
-        state_q[q] = e == 0 && start(q) ? 1 : -1;
+        if (q != SPUQ_AUDIO) {
+            queues[q].state = state;
+        }
     }
 }
 
-static uint32_t publish(int q, uint32_t head, const SpuJob* job)
+// Counts the jobs that are done, up to the first that is not. Any thread; one at a time.
+static void collect(int q)
 {
-    ring_q[q][head % SPUJOB_RING] = *job;
-    __atomic_store_n(&shared_q[q].head, head + 1, __ATOMIC_RELEASE);
-    return head + 1;
-}
+    Queue* const u = &queues[q];
+    uint32_t tail;
 
-static void lock_queue(int q)
-{
-    while (__atomic_exchange_n(&submit_lock[q], 1, __ATOMIC_ACQUIRE)) {
-        sysUsleep(20);
+    if (__atomic_exchange_n(&u->lock, 1, __ATOMIC_ACQUIRE)) {
+        return;
     }
+    for (tail = u->tail;; tail++) {
+        const SpuDone* d = &done_q[q][tail % SPUJOB_RING];
+
+        if (__atomic_load_n(&d->seq, __ATOMIC_ACQUIRE) != tail + 1) {
+            break;
+        }
+        u->ticks += d->ticks;
+        u->errors += d->errors;
+        u->cull_in += d->cull_in;
+        u->cull_kept += d->cull_kept;
+        u->dma.commands += d->dma.commands;
+        u->dma.get_bytes += d->dma.get_bytes;
+        u->dma.put_bytes += d->dma.put_bytes;
+        u->dma.wait_ticks += d->dma.wait_ticks;
+        __atomic_store_n(&u->tail, tail + 1, __ATOMIC_RELEASE);
+    }
+    __atomic_store_n(&u->lock, 0, __ATOMIC_RELEASE);
 }
 
-static void unlock_queue(int q)
+static uint32_t tail_of(int q)
 {
-    __atomic_store_n(&submit_lock[q], 0, __ATOMIC_RELEASE);
+    return __atomic_load_n(q == SPUQ_AUDIO ? &audio_shared.tail : &queues[q].tail, __ATOMIC_ACQUIRE);
+}
+
+static int is_done(int q, uint32_t seq)
+{
+    if ((int32_t) (tail_of(q) - seq) >= 0) {
+        return 1;
+    }
+    if (q == SPUQ_AUDIO) {
+        return 0;
+    }
+    collect(q);
+    return (int32_t) (tail_of(q) - seq) >= 0;
+}
+
+static uint32_t submit_ticks; // PPU time
+
+static uint32_t submit_shared(int q, const SpuJob* job)
+{
+    const uint32_t start = (uint32_t) __builtin_ppc_get_timebase();
+    Queue* const u = &queues[q];
+    struct JobDesc* const d = &descs[q][u->head % SPUJOB_RING];
+    SpuJobCall* c;
+    int r;
+
+    if (job->type >= PROGRAMS || program_ea[job->type] == 0) {
+        return 0;
+    }
+    memset(d, 0, sizeof(*d));
+    d->header.program_ea = program_ea[job->type];
+    d->header.size = sizeof(*d);
+    d->header.scratch_size = programs[job->type].scratch;
+    d->header.stack_size = programs[job->type].stack;
+    c = MARS_JOB_USER_DATA(d);
+    c->a[0] = job->a[0];
+    c->a[1] = job->a[1];
+    c->a[2] = q == SPUQ_TWIN ? (uint32_t) (uintptr_t) twin_state : 0;
+    c->options = __atomic_load_n(&u->options, __ATOMIC_RELAXED);
+    c->done_ea = (uint32_t) (uintptr_t) &done_q[q][u->head % SPUJOB_RING];
+    c->seq = u->head + 1;
+    r = marsJqSubmit(&runs[q == SPUQ_TWIN ? RUN_TWIN : q >= SPUQ_MOVIE ? RUN_MOVIE : RUN_SHORT], (const marsJob*) d, 0, 0,
+                     MARS_JQ_SUBMIT_NONE);
+    if (r != MARS_SUCCESS) {
+        static int told;
+
+        if (told++ < 20) {
+            printf("spujob: job %u refused (%d)\n", (unsigned) job->type, r);
+        }
+        return 0;
+    }
+    __atomic_fetch_add(&submit_ticks, (uint32_t) __builtin_ppc_get_timebase() - start, __ATOMIC_RELAXED);
+    return ++u->head;
 }
 
 uint32_t ps3_spujob_submit(int q, const SpuJob* job)
 {
-    if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
+    if (__atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE) != 1) {
         return 0;
     }
-    const bool shared = q == SPUQ_MTX || q == SPUQ_MAIN;
-    if (shared) {
-        lock_queue(q);
-        if (movie_busy[q] || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1) {
-            unlock_queue(q);
-            return 0;
-        }
-    }
-    const uint32_t head = shared_q[q].head;
-    // The ring holds jobs the SPU has not finished.
-    while (head - __atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) >= SPUJOB_RING) {
+    const uint32_t head = q == SPUQ_AUDIO ? audio_shared.head : queues[q].head;
+    // The rings hold jobs that are not done.
+    while (!is_done(q, head + 1 - SPUJOB_RING)) {
         sysUsleep(20);
     }
-    const uint32_t seq = publish(q, head, job);
-    if (shared) {
-        unlock_queue(q);
+    if (q != SPUQ_AUDIO) {
+        return submit_shared(q, job);
     }
-    return seq;
-}
-
-uint32_t ps3_spujob_start_thp(int q, const ThpJob* thp)
-{
-    lock_queue(q);
-    const uint32_t head = shared_q[q].head;
-    if (movie_busy[q] || __atomic_load_n(&state_q[q], __ATOMIC_RELAXED) != 1 ||
-        head != __atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE)) {
-        unlock_queue(q);
-        return 0;
-    }
-    movie_busy[q] = true;
-    const SpuJob job = {SPUJOB_THP, {(uint32_t)(uintptr_t)thp}};
-    const uint32_t seq = publish(q, head, &job);
-    unlock_queue(q);
-    return seq;
-}
-
-int ps3_spujob_finish_thp(int q, uint32_t seq, uint64_t deadline_us)
-{
-    while (!ps3_spujob_done(q, seq) && sysGetSystemTime() < deadline_us) {
-        sysUsleep(50);
-    }
-
-    lock_queue(q);
-    const int done = ps3_spujob_done(q, seq);
-    if (!done) {
-        // The movie was the only outstanding job. Future graphics jobs can fall back to the PPU.
-        __atomic_store_n(&state_q[q], -1, __ATOMIC_RELEASE);
-    }
-    movie_busy[q] = false;
-    unlock_queue(q);
-    if (!done && movie_exceptions[q] != 0) {
-        sys_event_t event;
-        if (sysEventQueueReceive(movie_exceptions[q], &event, 1000) == 0) {
-            printf("THP: SPE worker %d exception event %llx %llx %llx %llx\n", q, (unsigned long long)event.source,
-                   (unsigned long long)event.data1, (unsigned long long)event.data2, (unsigned long long)event.data3);
-        }
-    }
-    return done ? 1 : -1;
+    audio_ring[head % SPUJOB_RING] = *job;
+    __atomic_store_n(&audio_shared.head, head + 1, __ATOMIC_RELEASE);
+    return head + 1;
 }
 
 int ps3_spujob_done(int q, uint32_t seq)
 {
-    return seq != 0 && (int32_t) (__atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) - seq) >= 0;
+    return seq != 0 && is_done(q, seq);
+}
+
+int ps3_spujob_wait_until(int q, uint32_t seq, uint64_t deadline_us)
+{
+    int done;
+
+    while (!(done = ps3_spujob_done(q, seq)) && sysGetSystemTime() < deadline_us) {
+        sysUsleep(50);
+    }
+    if (!done) {
+        __atomic_store_n(&queues[q].state, -1, __ATOMIC_RELEASE);
+    }
+    return done;
 }
 
 void ps3_spujob_wait(int q, uint32_t seq)
@@ -205,10 +314,10 @@ void ps3_spujob_wait(int q, uint32_t seq)
     // The audio thread gives its hardware thread away at once; the main thread expects short waits.
     unsigned spins = q == SPUQ_AUDIO ? 2000 : 0;
 
-    if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
+    if (__atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE) != 1) {
         return;
     }
-    while ((int32_t) (__atomic_load_n(&shared_q[q].tail, __ATOMIC_ACQUIRE) - seq) < 0) {
+    while (!is_done(q, seq)) {
         if (++spins < 2000) {
             // Low SMT priority while spinning: the other hardware thread gets the core.
             __asm__ volatile("or 1,1,1");
@@ -219,12 +328,17 @@ void ps3_spujob_wait(int q, uint32_t seq)
     __asm__ volatile("or 2,2,2");
 }
 
+static uint32_t busy_of(int q)
+{
+    return q == SPUQ_AUDIO ? audio_shared.busy_us : (uint32_t) (queues[q].ticks * 10 / 798); // of the 79.8 MHz timebase
+}
+
 void ps3_spujob_sleep(int q, uint32_t seq)
 {
     static uint32_t last_us[SPUQ_COUNT];
-    const uint32_t before = shared_q[q].busy_us;
+    const uint32_t before = busy_of(q);
 
-    if (__atomic_load_n(&state_q[q], __ATOMIC_ACQUIRE) != 1) {
+    if (__atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE) != 1) {
         return;
     }
     if (last_us[q] > 20 && last_us[q] < 2000 && !ps3_spujob_done(q, seq)) {
@@ -233,13 +347,18 @@ void ps3_spujob_sleep(int q, uint32_t seq)
     while (!ps3_spujob_done(q, seq)) {
         sysUsleep(30);
     }
-    last_us[q] = shared_q[q].busy_us - before;
+    last_us[q] = busy_of(q) - before;
+}
+
+uint32_t ps3_spujob_submit_us(void)
+{
+    return __atomic_exchange_n(&submit_ticks, 0, __ATOMIC_RELAXED) / 80;
 }
 
 void ps3_spujob_cull_stats(uint32_t* in, uint32_t* kept)
 {
     static uint32_t last_in, last_kept;
-    uint32_t i = shared_q[SPUQ_GP].cull_in, k = shared_q[SPUQ_GP].cull_kept;
+    uint32_t i = queues[SPUQ_GP].cull_in, k = queues[SPUQ_GP].cull_kept;
 
     *in = i - last_in;
     *kept = k - last_kept;
@@ -250,11 +369,11 @@ void ps3_spujob_cull_stats(uint32_t* in, uint32_t* kept)
 void ps3_spujob_stats(int q, uint32_t* busy_us, uint32_t* jobs, uint32_t* errors)
 {
     static uint32_t last_busy[SPUQ_COUNT], last_tail[SPUQ_COUNT];
-    uint32_t busy = shared_q[q].busy_us, tail = shared_q[q].tail;
+    uint32_t busy = busy_of(q), tail = tail_of(q);
 
     *busy_us = busy - last_busy[q];
     *jobs = tail - last_tail[q];
-    *errors = shared_q[q].errors;
+    *errors = q == SPUQ_AUDIO ? audio_shared.errors : queues[q].errors;
     last_busy[q] = busy;
     last_tail[q] = tail;
 }
@@ -262,7 +381,7 @@ void ps3_spujob_stats(int q, uint32_t* busy_us, uint32_t* jobs, uint32_t* errors
 void ps3_spujob_dma_stats(int q, SpuDmaStats* stats)
 {
     static SpuDmaStats previous[SPUQ_COUNT];
-    const SpuDmaStats* source = &shared_q[q].dma;
+    const SpuDmaStats* source = q == SPUQ_AUDIO ? &audio_shared.dma : &queues[q].dma;
     SpuDmaStats current = {
         __atomic_load_n(&source->commands, __ATOMIC_RELAXED),
         __atomic_load_n(&source->get_bytes, __ATOMIC_RELAXED),
@@ -281,9 +400,11 @@ void ps3_spujob_dma_stats(int q, SpuDmaStats* stats)
 
 void ps3_spujob_set_option(int q, uint32_t option, int enabled)
 {
+    uint32_t* const options = q == SPUQ_AUDIO ? &audio_shared.options : &queues[q].options;
+
     if (enabled) {
-        __atomic_fetch_or(&shared_q[q].options, option, __ATOMIC_RELEASE);
+        __atomic_fetch_or(options, option, __ATOMIC_RELEASE);
     } else {
-        __atomic_fetch_and(&shared_q[q].options, ~option, __ATOMIC_RELEASE);
+        __atomic_fetch_and(options, ~option, __ATOMIC_RELEASE);
     }
 }

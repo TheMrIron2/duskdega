@@ -29,7 +29,7 @@ struct DecodeSlot {
     bool failed;
 };
 std::array<DecodeSlot, 2> slots;
-constexpr int workers[] = {SPUQ_MTX, SPUQ_MAIN};
+constexpr int workers[] = {SPUQ_MOVIE, SPUQ_MOVIE2};
 unsigned pictures, skipped, empty;
 int lastPicture = -1;
 }
@@ -78,7 +78,8 @@ int start(const void* input, unsigned size, unsigned width, unsigned height) {
         slot.job = {address(slot.input), size, address(slot.y), address(slot.u), address(slot.v), width, height,
                     address(&slot.result)};
         slot.deadline = sysGetSystemTime() + 150000;
-        slot.sequence = ps3_spujob_start_thp(workers[i], &slot.job);
+        const SpuJob job{SPUJOB_THP, {address(&slot.job)}};
+        slot.sequence = ps3_spujob_submit(workers[i], &job);
         if (slot.sequence) {
             return i;
         }
@@ -93,9 +94,9 @@ bool ready(int ticket) {
 
 static bool finish(int ticket) {
     auto& slot = slots[ticket];
-    const int run = ps3_spujob_finish_thp(workers[ticket], slot.sequence, slot.deadline);
+    const int run = ps3_spujob_wait_until(workers[ticket], slot.sequence, slot.deadline);
     slot.sequence = 0;
-    if (run < 0) {
+    if (!run) {
         slot.failed = true;
         const unsigned phase = __atomic_load_n(&slot.result.phase, __ATOMIC_RELAXED);
         std::printf("THP: SPE timeout on worker %d (phase %u, %u input bytes)\n", workers[ticket], phase,
@@ -155,7 +156,7 @@ extern "C" void ps3_thp_profile_report(unsigned window, std::uint64_t span, std:
                     "GX draw %u %.2f/%.2f\n", window, pictures * 1000.0 * ticksPerMs / span, skipped, empty,
                     read.calls, mean(read), peak(read), ppu.calls, mean(ppu), peak(ppu), spu.calls, mean(spu), peak(spu),
                     audio.calls, mean(audio), peak(audio), draw.calls, mean(draw), peak(draw));
-        std::printf("perf %u: THP workers (jobs, mean/max ms): matrix %u %.2f/%.2f, general %u %.2f/%.2f\n",
+        std::printf("perf %u: THP workers (jobs, mean/max ms): first %u %.2f/%.2f, second %u %.2f/%.2f\n",
                     window, first.calls, mean(first), peak(first), second.calls, mean(second), peak(second));
     }
     pictures = skipped = empty = 0;

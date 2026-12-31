@@ -51,6 +51,10 @@ patch_into "$ROOT/dusklight/extern/aurora" "$PATCHES/aurora.patch"
 pin "$DEPS/melee-ps3" https://github.com/Mayo1970/melee-ps3.git 401e6a2
 patch_into "$DEPS/melee-ps3" "$PATCHES/melee-ps3.patch"
 
+# --- job queues on the SPUs (common/libspumars) ---------------------------------
+pin "$DEPS/psl1ght"  https://github.com/ps3dev/PSL1GHT.git    53651d368ad76b9d003dd77448d0f863bf114fcb
+patch_into "$DEPS/psl1ght" "$PATCHES/psl1ght.patch"
+
 # --- third-party libraries ------------------------------------------------------
 pin "$DEPS/abseil"   https://github.com/abseil/abseil-cpp.git 4447c7562e3bc702ade25105912dce503f0c4010
 patch_into "$DEPS/abseil" "$PATCHES/abseil.patch"

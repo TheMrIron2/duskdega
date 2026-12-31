@@ -223,41 +223,80 @@ target_compile_definitions(ps3_warp_bridge PRIVATE AVOID_UB=1 MTX_USE_PS=1 PARTI
     WIDESCREEN_SUPPORT=1)
 set_target_properties(ps3_warp_bridge PROPERTIES EXCLUDE_FROM_ALL TRUE)
 
-# The job SPU (ps3/spujob.h): work moved off the PPU's two hardware threads. In a library of its own: the embedded
+# libspumars (ps3dev/PSL1GHT, MIT): job queues that several SPUs share. PS3DK's own copy has no job queue to speak of.
+set(MARS_SOURCE_DIR "${PS3_DEPENDENCIES}/psl1ght/common/libspumars" CACHE PATH "libspumars source")
+if(NOT EXISTS "${MARS_SOURCE_DIR}/ppu/jq/lib/jobqueue.c")
+    message(FATAL_ERROR "libspumars is not there: run tools/setup.sh")
+endif()
+add_library(ps3_mars STATIC EXCLUDE_FROM_ALL)
+foreach(source IN ITEMS base/lib/alloc base/lib/ea_cell base/lib/workload_queue base/lib/context base/lib/mpu_cell
+        base/lib/mutex_cell base/lib/cond_cell base/lib/callback_cell base/lib/host_mutex_psl1ght
+        jq/lib/jobqueue jq/lib/fence jq/lib/job_program)
+    target_sources(ps3_mars PRIVATE "${MARS_SOURCE_DIR}/ppu/${source}.c")
+endforeach()
+target_include_directories(ps3_mars
+    PUBLIC "${MARS_SOURCE_DIR}/include/common" "${MARS_SOURCE_DIR}/include/ppu"
+    PRIVATE "${MARS_SOURCE_DIR}/ppu" "${MARS_SOURCE_DIR}/base/common" "${MARS_SOURCE_DIR}/jq/common")
+# Its memory comes from spujob.c; bin2s names the SPU images after their files.
+target_compile_definitions(ps3_mars PRIVATE LIBSPUMARS_INTERNAL
+    malloc=ps3_mars_malloc memalign=ps3_mars_memalign free=ps3_mars_free
+    mars_kernel_entry=mars_kernel_bin mars_jq_module_entry=mars_jq_module_bin)
+target_compile_options(ps3_mars PRIVATE -mregnames)
+# As its spu/Makefile builds them: the kernel at the bottom of local store, the queue's module above it.
+# (PS3DK has older mars/ headers: named as a system folder, its own comes after ours.)
+set(PS3_MARS_INCLUDES -isystem "${PS3DK}/spu/include" "-I${MARS_SOURCE_DIR}/include/common"
+    "-I${MARS_SOURCE_DIR}/include/spu")
+set(PS3_MARS_SPU_CFLAGS -fmodulo-sched -mfixed-range=80-127 -fschedule-insns -DLIBSPUMARS_INTERNAL
+    ${PS3_MARS_INCLUDES} "-I${MARS_SOURCE_DIR}/spu"
+    "-I${MARS_SOURCE_DIR}/base/common" "-I${MARS_SOURCE_DIR}/jq/common")
+set(PS3_MARS_SPU_LDFLAGS -nostdlib -Wl,--sort-common -Wl,--sort-section=alignment -Wl,-s)
+set(kernel "${MARS_SOURCE_DIR}/spu/base/kernel")
+ps3_add_spu_image(ps3_mars NAME mars_kernel FREESTANDING NOSTARTFILES
+    SOURCES "${kernel}/kernel_crt.S" "${kernel}/switch.S" "${kernel}/kernel.c" "${kernel}/dma.c" "${kernel}/mutex.c"
+    CFLAGS ${PS3_MARS_SPU_CFLAGS} -mdual-nops -funroll-loops
+    LDFLAGS ${PS3_MARS_SPU_LDFLAGS} -Wl,--defsym=__stack=0x29f0 -Wl,-N
+    LIBS sputhread)
+# The module keeps what it loaded from MARS_JQ_LS_META (jq_internal_types.h) on: it must end below that.
+# (Without -mdual-nops: this compiler makes it 16 bytes too long.)
+set(PS3_MARS_CHECK "${CMAKE_CURRENT_BINARY_DIR}/mars_module.ld")
+file(WRITE "${PS3_MARS_CHECK}" "ASSERT(_end <= 0x5900, \"the job queue's module is too large\")\n")
+ps3_add_spu_image(ps3_mars NAME mars_jq_module FREESTANDING NOSTARTFILES
+    SOURCES "${MARS_SOURCE_DIR}/spu/jq/module/jq_switch.S" "${MARS_SOURCE_DIR}/spu/jq/module/jq_module.c"
+            "${MARS_SOURCE_DIR}/spu/base/lib/module.S"
+    CFLAGS ${PS3_MARS_SPU_CFLAGS}
+    LDFLAGS ${PS3_MARS_SPU_LDFLAGS} -Wl,-Ttext-segment=0x2a00 -Wl,--entry,marsModuleEntry -Wl,-u,marsModuleEntry
+            "${PS3_MARS_CHECK}"
+    LIBS sputhread)
+
+# The job SPUs (ps3/spujob.h): work moved off the PPU's two hardware threads. In a library of its own: the embedded
 # SPU image must not be the first thing in the executable's .rodata, where the entry descriptor belongs (the game
 # did not start at all with it there).
 add_library(ps3_spujob STATIC EXCLUDE_FROM_ALL spujob.c)
-ps3_add_spu_image(ps3_spujob NAME job_spu
-    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_grass.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_ptcl.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_mtx.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_thp.cpp"
-            "${AURORA_SOURCE_DIR}/lib/dolphin/thp/THPDec.cpp"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/fastmem.c"
-    CFLAGS -DTARGET_PC=1 "-I${AURORA_SOURCE_DIR}/include"
-    LIBS sputhread m)
-add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/spu/job_spu/job_thp.cpp.o" APPEND DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/spujob.h" "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_spu.h"
-    "${AURORA_SOURCE_DIR}/include/dolphin/thp.h")
-add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/spu/job_spu/THPDec.cpp.o" APPEND DEPENDS
-    "${AURORA_SOURCE_DIR}/include/dolphin/thp.h")
-# The triangle culling's SPU: a big list's corners fill most of its local store.
-set(PS3_CULL_MAIN "${CMAKE_CURRENT_BINARY_DIR}/cull_main.c")
-file(WRITE "${PS3_CULL_MAIN}" "#define CULL_SPU 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c\"\n")
-ps3_add_spu_image(ps3_spujob NAME cull_spu
-    SOURCES "${PS3_CULL_MAIN}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_cull.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/fastmem.c"
-    LIBS sputhread)
-# The twin frames' SPU (ps3/twin.h), with the same main loop and a local store of its own.
-set(PS3_TWIN_MAIN "${CMAKE_CURRENT_BINARY_DIR}/twin_main.c")
-file(WRITE "${PS3_TWIN_MAIN}" "#define TWIN_SPU 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c\"\n")
-ps3_add_spu_image(ps3_spujob NAME twin_spu
-    SOURCES "${PS3_TWIN_MAIN}"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/twin.c"
-            "${CMAKE_CURRENT_SOURCE_DIR}/spu/fastmem.c"
-    LIBS sputhread)
+target_link_libraries(ps3_spujob PUBLIC ps3_mars)
+target_include_directories(ps3_spujob PRIVATE "${MARS_SOURCE_DIR}/ppu/base/lib")
+# One kind of job each: linked at 0 with its relocations, for libspumars to move to where its module runs it.
+function(ps3_add_job name define)
+    cmake_parse_arguments(JOB "" "" "SOURCES;CFLAGS" ${ARGN})
+    ps3_add_spu_image(ps3_spujob NAME ${name} NOSTARTFILES
+        SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c" ${JOB_SOURCES}
+                "${CMAKE_CURRENT_SOURCE_DIR}/spu/fastmem.c"
+        CFLAGS -fno-pic -D${define} ${PS3_MARS_INCLUDES} ${JOB_CFLAGS}
+        LDFLAGS -Wl,-Ttext-segment=0 -Wl,--emit-relocs -Wl,--entry,marsJobMain -Wl,-u,marsJobMain
+        LIBS sputhread m)
+endfunction()
+ps3_add_job(job_mtx JOB_MTX SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_mtx.c")
+ps3_add_job(job_ptcl JOB_PTCL SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_ptcl.c")
+ps3_add_job(job_grass JOB_GRASS SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_grass.c")
+ps3_add_job(job_cull JOB_CULL SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_cull.c")
+ps3_add_job(job_twin JOB_TWIN SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/twin.c")
+ps3_add_job(job_thp JOB_THP
+    SOURCES "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_thp.cpp" "${AURORA_SOURCE_DIR}/lib/dolphin/thp/THPDec.cpp"
+    CFLAGS -DTARGET_PC=1 "-I${AURORA_SOURCE_DIR}/include")
+foreach(object job_thp THPDec)
+    add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/spu/job_thp/${object}.cpp.o" APPEND DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/spujob.h" "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_spu.h"
+        "${AURORA_SOURCE_DIR}/include/dolphin/thp.h")
+endforeach()
 # The audio mixer's SPU: most of its local store is the reverb's delay lines.
 set(PS3_AUDIO_MAIN "${CMAKE_CURRENT_BINARY_DIR}/audio_main.c")
 file(WRITE "${PS3_AUDIO_MAIN}" "#define AUDIO_SPU 1\n#include \"${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c\"\n")
@@ -267,7 +306,9 @@ ps3_add_spu_image(ps3_spujob NAME audio_spu
             "${CMAKE_CURRENT_SOURCE_DIR}/spu/fastmem.c"
     LIBS sputhread m)
 # The images follow their headers too, shared with the PPU side.
-foreach(object job_spu/job_main job_spu/job_grass job_spu/job_ptcl cull_spu/cull_main cull_spu/job_cull job_spu/job_mtx audio_spu/audio_main audio_spu/job_audio twin_spu/twin_main twin_spu/twin)
+foreach(object job_mtx/job_main job_mtx/job_mtx job_ptcl/job_main job_ptcl/job_ptcl job_grass/job_main job_grass/job_grass
+        job_cull/job_main job_cull/job_cull job_twin/job_main job_twin/twin job_thp/job_main
+        audio_spu/audio_main audio_spu/job_audio)
     add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/spu/${object}.c.o" APPEND DEPENDS
         "${CMAKE_CURRENT_SOURCE_DIR}/spujob.h" "${CMAKE_CURRENT_SOURCE_DIR}/twin.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_spu.h" "${CMAKE_CURRENT_SOURCE_DIR}/spu/job_main.c")

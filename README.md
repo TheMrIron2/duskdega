@@ -98,6 +98,7 @@ else.
 | `patches/dusklight.patch` | game / JSystem changes (big-endian host, PS3 paths, perf hooks, map fixes, …) |
 | `patches/aurora.patch` | Aurora GX/OS changes (display-list calls, copy addresses, big-endian, …) |
 | `patches/melee-ps3.patch` | changes to melee-ps3's GX→RSX code (FP optimizer, ZCull, tiling, profiling, …) |
+| `patches/psl1ght.patch` | libspumars: a new job wakes one idle SPU, not all of them |
 | `patches/abseil.patch`, `patches/tracy.patch` | small PS3 fixes / Tracy zones mapped to our profiler |
 | `third_party/webgpu-headers` | `webgpu.h` (BSD-3-Clause, WebGPU-Native), only to satisfy includes |
 
@@ -127,6 +128,7 @@ For quick iteration on a console you don't need to reinstall the pkg: just FTP t
 - [Mayo1970/melee-ps3](https://github.com/Mayo1970/melee-ps3): the GX FIFO decoder and RSX backend
   our renderer is forked from (GPL-2.0-or-later), with parts from Dolphin
 - [FirebirdTA01/PS3DK](https://github.com/FirebirdTA01/PS3DK): the PS3 toolchain and SDK
+- [ps3dev/PSL1GHT](https://github.com/ps3dev/PSL1GHT): libspumars, the job queues that share the SPUs (MIT)
 - Terminus Font by Dimitar Toshkov Zhekov (SIL OFL 1.1), used for the debug menu
 - Built with a lot of help from [Claude Code](https://claude.com/claude-code)
 

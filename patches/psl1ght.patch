@@ -1,0 +1,54 @@
+diff --git a/common/libspumars/ppu/jq/lib/jobqueue.c b/common/libspumars/ppu/jq/lib/jobqueue.c
+index c13574b..d761d86 100644
+--- a/common/libspumars/ppu/jq/lib/jobqueue.c
++++ b/common/libspumars/ppu/jq/lib/jobqueue.c
+@@ -305,26 +305,29 @@ static int wait_room(struct mars_jq *jq, uint32_t pos)
+  * ring again before it waits for its signal; the submitter stores the command and then looks at
+  * the idle bits. The full barrier between the two keeps a command from being missed by both.
+  * Taking the bits makes only one submitter signal each module.
++ *
++ * Only as many modules as there are new commands: a module that is awake takes commands until the
++ * ring is empty, and each signal costs the host two updates of the workload queue. (Duskdega)
+  */
+-static void wake_idle(struct mars_jq *jq)
++static void wake_idle(struct mars_jq *jq, uint32_t count)
+ {
+ 	int i;
+ 	uint32_t idle;
+-	marsContext *mars;
++	marsContext *mars = marsEaToPtr(jq->config.mars_context_ea);
+ 
+ 	__atomic_thread_fence(__ATOMIC_SEQ_CST);
+ 
+-	if (!__atomic_load_n(&jq->head.idle, __ATOMIC_RELAXED))
+-		return;
++	idle = __atomic_load_n(&jq->head.idle, __ATOMIC_RELAXED);
++	for (i = 0; idle && count && i < jq->config.num_spus; i++) {
++		if (!(idle & (1u << i)))
++			continue;
+ 
+-	idle = __atomic_exchange_n(&jq->head.idle, 0, __ATOMIC_SEQ_CST);
+-	if (!idle)
+-		return;
+-
+-	mars = marsEaToPtr(jq->config.mars_context_ea);
+-	for (i = 0; i < jq->config.num_spus; i++) {
+-		if (idle & (1u << i))
++		/* another submitter may have taken the bit: it woke the module for a command of its own */
++		idle = __atomic_fetch_and(&jq->head.idle, ~(1u << i), __ATOMIC_SEQ_CST);
++		if (idle & (1u << i)) {
+ 			marsWorkloadQueueSignalSend(mars, jq->config.workload_id[i]);
++			count--;
++		}
+ 	}
+ }
+ 
+@@ -467,7 +470,7 @@ static int push_commands(struct mars_jq *jq, uint8_t type, uint8_t command_flags
+ 		for (i = 0; i < n; i++)
+ 			__atomic_store_n(&ring[(pos + i) & mask].seq, pos + i + 1, __ATOMIC_RELEASE);
+ 
+-		wake_idle(jq);
++		wake_idle(jq, n);
+ 
+ 		if (jobs)
+ 			jobs += n;
