@@ -372,5 +372,5 @@ extern "C" void ps3_stage_mark(Ps3ZoneSite* site) {
 }
 
 extern "C" const char* ps3_stage_name(int id) {
-    return id >= 0 && id < stageCount ? zoneName(stageNames[id]) : id == 100 ? "EFB->XFB copy" : id == 101 ? "present" : id == 98 ? "FLIP" : id == 97 ? "texture copies between stages" : "?";
+    return id >= 0 && id < stageCount ? zoneName(stageNames[id]) : id == 100 ? "EFB->XFB copy" : id == 101 ? "present" : id == 98 ? "FLIP" : id == 96 ? "final pass" : id == 97 ? "texture copies between stages" : "?";
 }

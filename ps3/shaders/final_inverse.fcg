@@ -1,0 +1,3 @@
+// The glow weaker where the picture is bright (bloom mode 1).
+#define INVERSE
+#include "final.inc"

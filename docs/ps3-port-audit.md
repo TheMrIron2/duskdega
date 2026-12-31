@@ -525,6 +525,28 @@ switching while playing.
 views at 52 to 59.5 fps. The costs of 4×, of the filtering and of each stage
 in those views are not known yet: the log's new lines are to tell.
 
+**The final pass** (`final_pass` in `ps3/rsx_backend.c`,
+`ps3/shaders/final.inc`). With MSAA on, one Cg program reads the samples of the
+finished 3D picture and adds the tint and the bloom while it writes the
+display buffer. Before, these were a blend over all samples and a resolve
+after the HUD. The HUD is then drawn in the display buffer with one sample,
+and its 3D models (the Collection screen) are no longer smoothed. PS3DK's
+`rsx-cg-compiler` builds the program; `cg_load` reads its container. Lab:
+`opt final 0` is the old way. In RPCS3 the mean colours of both ways agree
+within the scenes' own movement in Hyrule Field, the Goron Mines and the
+Palace of Twilight (the one with a tint).
+
+**The minimap and the shadow maps** are drawn in the scratch picture, one
+sample a pixel (`opt side 0`: in the EFB). It has 7/8 of the EFB's lines: a
+shadow map takes about 930 at 1080p.
+
+**What a PS3 log from 31 December 2026 showed** (1080p, 2x): 16 to 18 ms a
+picture in heavy views of Hyrule Field, over the 16.7 there are. Of that the
+minimap took 1.0 ms, the shadow maps 1.1, each of two half-size copies of the
+screen 1.1, the bloom's last blend 0.8 to 1.0 and the camera's motion blur up
+to 1.4. The first copy and the motion blur are now left out at load level 2,
+outside cutscenes. What the changes save is still to be measured.
+
 ## 5. Custom package artwork
 
 `ps3/CMakeLists.txt` passes the supplied `ps3/pkg/ICON0.png` to

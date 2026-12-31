@@ -221,9 +221,15 @@ static DevTarget efb_target;
 // What the draws go to: the EFB, or the scratch picture of the glow (gx_rsx_mark).
 static DevTarget scratch_target;
 static const DevTarget* draw_target = &efb_target;
+// Once the 3D picture is done it goes to the display buffer in one pass (final_pass); what comes after it, the HUD, is
+// drawn there, one sample a pixel.
+static DevTarget final_target;
+static bool final_on;
+volatile int ps3_opt_final = 1;
+volatile int ps3_final_ready; // for the painter: the next frame can do so
 static bool side_on; // the minimap or shadows are drawn there (ps3_opt_side): a copy's clear is left out
 static void* scratch_mem;
-static u32 scratch_off;
+static u32 scratch_off, scratch_size;
 // MSAA: the EFB is memory of its own with two samples side by side in each pixel, or two rows of two, colour and depth.
 // Every copy of it takes the mean of a pixel's colours in one filtered read (of its depths, the first), and the finished
 // picture is resolved into the scanout buffer that is shown (efb_copy); twin frames change that buffer only, as both
@@ -5775,8 +5781,10 @@ static bool scan_make(void)
     scan_cur = 0;
     scan_ready = 1;
     {
-        u32 size = (tile_color_size / 2 + TILE_ALIGN - 1) & ~(TILE_ALIGN - 1);
+        // Its largest user, the 384 lines of a shadow picture, are 6/7 of the screen's 448.
+        u32 size = (tile_color_size / 8 * 7 + TILE_ALIGN - 1) & ~(TILE_ALIGN - 1);
 
+        scratch_size = size;
         scratch_mem = dev_local_alloc(TILE_ALIGN, size, &scratch_off);
         ps3_scratch_ready = scratch_mem != NULL && dev_tile(DEV_SCAN_BUFS + 1, scratch_off, size, tile_pitch);
         if (!ps3_scratch_ready) {
@@ -5951,6 +5959,167 @@ static void check_shadow(const TexEntry* e)
     }
 }
 
+// ---- The final pass --------------------------------------------------------------------------------------------------
+// The GameCube blends the tint and the glow over the finished picture, and the copy to the TV follows the HUD. With several
+// samples each of those goes over all of the EFB's memory once more. Here one program (shaders/final.inc) reads the samples
+// and writes the display buffer, tint and glow included; the HUD then has one sample to fill. Without the samples the
+// EFB is the display buffer itself, and the painter blends as ever.
+typedef struct FinalVertex {
+    float pos[4], tc[3][4];
+} FinalVertex;
+extern const u8 final_add_fpo[], final_inverse_fpo[];
+static TexEntry* last_copy; // the glow's last copy is the glow
+static u32 final_glow, final_tint, final_mix; // GXPs3Mark 9 to 11
+
+// A program from PS3DK's rsx-cg-compiler: the header of its container (CgBinaryProgram), then the RSX's words.
+static bool cg_load(FpEntry* e, const u8* file)
+{
+    const u32* h = (const u32*) file;
+    const u32* a = (const u32*) (file + h[5]); // CgBinaryFragmentProgram
+    const u32 mask = a[3] >> 16, flat = a[3] & 0xFFFF;
+
+    if (h[0] != 0x1B5C || (e->mem = local_copy(file + h[7], h[6], &e->offset)) == NULL) {
+        return false;
+    }
+    e->regs = (u16) ((const u8*) a)[18];
+    e->half = ((const u8*) a)[19] != 0;
+    e->depth = ((const u8*) a)[20] != 0;
+    e->texcoords = (u16) mask;
+    e->texcoords4 = (u16) (mask & ~flat);
+    e->words = (u16) (h[6] / 4);
+    e->used = true;
+    return true;
+}
+
+static void final_pass(void)
+{
+    static FpEntry fp[2];
+    static VpEntry vp;
+    static int made;
+    static const float clip[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
+    const bool glow = final_mix >> 16 & 1, tint = final_mix >> 17 & 1, inverse = final_mix >> 18 & 1;
+    const float a0 = glow ? (float) (final_mix & 0xFF) / 255.0f : 1.0f;
+    const float a2 = tint ? (float) (final_mix >> 8 & 0xFF) / 255.0f : 0.0f;
+    const TexEntry* const e = glow && last_copy != NULL && last_copy->used && last_copy->efb && last_copy->width == 152 ? last_copy : NULL;
+    // The picture is a corner of the EFB (608x448 of 640x528); the glow's texture is all picture.
+    const u32 w = scale_x(608), h = scale_y(448);
+    const float scale[4] = { (float) w * 0.5f, (float) h * -0.5f, 0.5f, 0.0f };
+    const float offset[4] = { (float) w * 0.5f, (float) h * 0.5f, 0.5f, 0.0f };
+    FinalVertex* q;
+    DevTexture t;
+    u32 io;
+    int i, c;
+
+    if (made == 0) {
+        const VpSrc z = vp_t(0, NULL);
+
+        vp_init(&vp_scratch);
+        vp_op(&vp_scratch, VOP_MOV, VP_OUT(VO_POS), 0xF, false, vp_in(VA_POS, NULL), z, z);
+        for (i = 0; i < 3; i++) {
+            vp_op(&vp_scratch, VOP_MOV, VP_OUT(VO_TC0 + i), 0xF, false, vp_in(VA_TEX0 + i, NULL), z, z);
+        }
+        vp_end(&vp_scratch);
+        vp.ucode = malloc(16u * vp_scratch.n);
+        made = vp.ucode != NULL && cg_load(&fp[0], final_add_fpo) && cg_load(&fp[1], final_inverse_fpo) ? 1 : -1;
+        if (made > 0) {
+            memcpy(vp.ucode, vp_scratch.w, 16u * vp_scratch.n);
+            vp.n = (u16) vp_scratch.n;
+            vp.slot = -1;
+            vp.regs = 1;
+            vp.inputs = vp_scratch.input_mask;
+            vp.outputs = vp_scratch.output_mask;
+        }
+        ps3_log("backend: final pass %s: %u words, %u registers\n", made > 0 ? "ready" : "not available", fp[0].words, fp[0].regs);
+    }
+    // (With the samples just turned off the painter's word came too late: a picture without tint and glow.)
+    if (made < 0 || !aa.on || final_on || draw_target != &efb_target || scan_ready <= 0 ||
+        (q = dev_ring_alloc(4 * sizeof(FinalVertex), &io)) == NULL) {
+        return;
+    }
+    stage_to(96);
+    for (i = 0; i < 4; i++) {
+        const float u = clip[i][0] > 0 ? 1.0f : 0.0f, v = clip[i][1] < 0 ? 1.0f : 0.0f;
+
+        q[i].pos[0] = clip[i][0];
+        q[i].pos[1] = clip[i][1];
+        q[i].pos[2] = 0.5f;
+        q[i].pos[3] = 1.0f;
+        q[i].tc[0][0] = u * (float) w / (float) efb_w;
+        q[i].tc[0][1] = v * (float) h / (float) efb_h;
+        q[i].tc[0][2] = u;
+        q[i].tc[0][3] = v;
+        for (c = 0; c < 3; c++) {
+            const u32 shift = 16 - 8 * (u32) c;
+
+            q[i].tc[1][c] = (float) (final_tint >> shift & 0xFF) / 255.0f * a2;
+            q[i].tc[2][c] = e != NULL ? (float) (final_glow >> shift & 0xFF) / 255.0f : 0.0f;
+        }
+        q[i].tc[1][3] = 1.0f - a2;
+        q[i].tc[2][3] = a0;
+    }
+    final_target = efb_target;
+    final_target.color_offset = scan[scan_cur].off;
+    final_target.color_pitch = tile_pitch;
+    final_target.depth_offset = tile_depth_off; // the plain depth buffer, as for the scratch picture
+    final_target.depth_pitch = EFB_PITCH;
+    final_target.samples = 1;
+    dev_zcull_pause(true); // it is bound to the EFB's depth
+    dev_target(&final_target);
+    dev_viewport(scale, offset);
+    dev_scissor(0, 0, w, h);
+    dev_clear(false, false, true, 0, 0xFFFFFF);
+    dev_depth(false, DEV_FUNC_NEVER + 7, false);
+    dev_blend(false, DEV_ONE, DEV_ZERO, DEV_EQ_ADD);
+    dev_alpha_test(false, 0, 0);
+    dev_color_mask(true, true);
+    dev_cull(false, false);
+    memset(&t, 0, sizeof(t));
+    // As copy_pass: a filtered read in a pixel's middle is the mean of its samples.
+    t.offset = efb_target.color_offset;
+    t.pitch = efb_target.color_pitch;
+    t.width = (u16) (efb_w * (efb_target.samples > 1 ? 2 : 1));
+    t.height = (u16) (efb_h * (efb_target.samples == 4 ? 2 : 1));
+    t.levels = 1;
+    t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
+    t.min_filter = t.mag_filter = DEV_FILTER_LINEAR;
+    dev_texture(0, &t);
+    if (e != NULL) {
+        t.offset = e->offset;
+        t.pitch = e->pitch;
+        t.width = (u16) e->tex_w;
+        t.height = (u16) e->tex_h;
+    }
+    dev_texture(1, &t);
+    tex_bind(0, NULL);
+    tex_bind(1, NULL);
+    use_vp(&vp);
+    use_fp(&fp[inverse]);
+    for (i = 0; i < 16; i++) {
+        dev_attrib(i, 0, 0, 0, VTX_F32);
+    }
+    dev_attrib(VA_POS, io, sizeof(FinalVertex), 4, VTX_F32);
+    for (i = 0; i < 3; i++) {
+        dev_attrib(VA_TEX0 + i, io + 16 + 16 * (u32) i, sizeof(FinalVertex), 4, VTX_F32);
+    }
+    bound_layout = NULL;
+    dev_draw(DEV_PRIM_QUADS, 4);
+    final_on = true;
+    draw_target = &final_target;
+    efb_bound = false;
+    fp_current = NULL;
+    memo.state_ok = false;
+    tex_forget();
+}
+
+static void final_end(void)
+{
+    final_on = false;
+    draw_target = &efb_target;
+    efb_bound = false;
+    memo.state_ok = false;
+    dev_zcull_pause(false);
+}
+
 static void efb_copy(GpState* s)
 {
     u32 v = s->bp[BP_EFB_COPY], tl = s->bp[0x49], wh = s->bp[0x4A];
@@ -5990,7 +6159,7 @@ static void efb_copy(GpState* s)
         if (((v >> 11) & 1) && sx == 0 && sy == 0 && lines == sh && scan_out(addr, scale_x(sw), scale_y(sh))) {
             x = NULL;
             scanned = true;
-            if (aa.on) {
+            if (aa.on && !final_on) {
                 static const float ident[28] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
                                                  255, 255, 255, 255, 1 / 255.0f, 1 / 255.0f, 1 / 255.0f, 1 / 255.0f };
                 const DevTarget t = { scan[twin.shown].off, tile_pitch, 0, 0, (u16) twin.w, (u16) twin.h };
@@ -6069,6 +6238,7 @@ static void efb_copy(GpState* s)
                     copy_note(e, 127);
                 }
                 e->copy_stage = (u8) (s->bp[0x7E] & 0x7F);
+                last_copy = e;
                 e->shadow = half && sw == sh && fmt == 5 && !depth;
                 ps3_diag.gp_site = "EFB copy: texture pass";
                 // The copy before, if nothing read it: the recorded frame jumps over it.
@@ -6103,6 +6273,9 @@ static void efb_copy(GpState* s)
                 }
             }
         }
+    }
+    if (final_on && ((v >> 14) & 1)) {
+        final_end();
     }
     ps3_diag.gp_site = "EFB copy: clear";
     if (((v >> 11) & 1) && !side_on) {
@@ -6723,10 +6896,12 @@ void gx_rsx_mark(u32 mark)
     // A clouds' layer still open is laid over the picture now: the glow's target is the layer's own memory, and over itself
     // the RSX hangs.
     cloud_step(NULL, false);
-    // 7: as 1, for the passes above; the rest is the size of the corner to clear first, in GX pixels (0: all is drawn over).
+    // 7: as 1, for the passes above. Bits 8 to 19: the lines used, in GX pixels; bit 31: that corner is cleared first
+    // (it is as wide as high).
     const bool side = (mark & 0xFF) == 7;
+    const u32 lines = (mark >> 8) & 0xFFF;
 
-    if ((side && !(ps3_opt_side && ps3_scratch_ready)) || (mark == 2 && draw_target == &efb_target)) {
+    if ((side && !(ps3_opt_side && ps3_scratch_ready && scale_y(lines) * EFB_PITCH <= scratch_size)) || (mark == 2 && draw_target == &efb_target)) {
         return;
     }
     side_on = side || (side_on && mark != 1 && mark != 2);
@@ -6745,9 +6920,9 @@ void gx_rsx_mark(u32 mark)
                 scratch_target.depth_pitch = EFB_PITCH;
             }
             draw_target = &scratch_target;
-            if (side && (mark >> 8) != 0) {
+            if (side && (mark >> 31) != 0) {
                 dev_target(draw_target);
-                dev_scissor(0, 0, scale_x(mark >> 8), scale_y(mark >> 8));
+                dev_scissor(0, 0, scale_x(lines), scale_y(lines));
                 dev_clear(true, true, false, twin.clear, 0);
             }
         } else {
@@ -6762,6 +6937,19 @@ void gx_rsx_mark(u32 mark)
         break;
     case 5:
         dof_armed = true;
+        break;
+    case 8:
+        final_pass();
+        final_mix = 0;
+        break;
+    case 9:
+        final_glow = mark >> 8;
+        break;
+    case 10:
+        final_tint = mark >> 8;
+        break;
+    case 11:
+        final_mix = mark >> 8;
         break;
     case 6:
         dof_armed = false;
@@ -7526,6 +7714,7 @@ static void twin_frame(u32 xfb)
         ps3_twin_wait[3] += ps3_prof_now() - t1;
     }
     dev_flips_ahead = 1;
+    ps3_final_ready = ps3_opt_final && aa.on && scan_ready > 0;
     if (twin.cur % 12 == 0) {
         // (a running count: the difference over 12 frames)
         static u32 ring_last;

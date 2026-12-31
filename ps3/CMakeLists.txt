@@ -58,6 +58,9 @@ if(EXISTS "${MELEE_PS3_SOURCE_DIR}/ps3/gx/backend.c")
     endforeach()
     # Fork of the melee backend: scaled EFB (internal resolution), no Melee widescreen hack.
     target_sources(ps3_reference_gx PRIVATE rsx_backend.c)
+    # The 3D picture's last pass, in Cg.
+    ps3_add_cg_shader_rsxcgc(ps3_reference_gx shaders/final_add.fcg)
+    ps3_add_cg_shader_rsxcgc(ps3_reference_gx shaders/final_inverse.fcg)
     # PS3DK emits adjacent 32-bit entry and TOC words in the PPU descriptor.
     set(reference_device "${MELEE_PS3_SOURCE_DIR}/ps3/gx/rsxdev_cell.c")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${reference_device}")

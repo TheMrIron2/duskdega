@@ -1119,7 +1119,7 @@ index 1290155..63b4041 100644
  
  // A/B: the GP thread below the main thread (1100), so the other port threads' wakeups take the GP's hardware
 diff --git a/ps3/gx/rsxdev.h b/ps3/gx/rsxdev.h
-index 605fbf2..b94af9f 100644
+index 605fbf2..700200a 100644
 --- a/ps3/gx/rsxdev.h
 +++ b/ps3/gx/rsxdev.h
 @@ -45,17 +45,22 @@ typedef struct DevTarget {
@@ -1206,7 +1206,7 @@ index 605fbf2..b94af9f 100644
  // The present pass's programs: position and texcoord 0 as they are, the texel as it is (the backend builds them).
  void dev_set_present_programs(const uint32_t (*vp)[4], uint32_t vp_n, uint32_t vp_inputs, uint32_t vp_outputs,
                                uint32_t fp_offset, uint32_t fp_regs, uint16_t fp_texcoords);
-@@ -159,11 +201,51 @@ typedef struct DevOverlay {
+@@ -159,11 +201,53 @@ typedef struct DevOverlay {
      const uint32_t* pixels;
      uint16_t w, h;
      uint32_t serial;
@@ -1241,6 +1241,8 @@ index 605fbf2..b94af9f 100644
 +bool dev_zcull_bind(uint32_t offset, uint32_t w, uint32_t h, uint32_t samples);
 +void dev_zcull_unbind(void);
 +void dev_set_zcull(int on);
++// While draws go to another depth buffer than the bound one: ZCull is off, and what it knows stays sound.
++void dev_zcull_pause(bool on);
 +void dev_set_vsync(int on);
 +int dev_vsync(void);
 +// Flip pacing: the next flip waits until dev_pace_release(slot); the RSX reports the slots it got to.
@@ -1258,7 +1260,7 @@ index 605fbf2..b94af9f 100644
  // fn runs on each vertical blank of the display, on a system thread. Call after dev_init.
  void dev_set_vblank(void (*fn)(void));
  // The flips, the RSX's GET and PUT and the fence labels, as text (step 3 diagnostics).
-@@ -182,4 +264,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
+@@ -182,4 +266,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
  uint32_t dev_debug_raster(void* out, uint32_t size);
  #endif
  
@@ -1275,7 +1277,7 @@ index 605fbf2..b94af9f 100644
 +
  #endif
 diff --git a/ps3/gx/rsxdev_cell.c b/ps3/gx/rsxdev_cell.c
-index 46d83dd..feeab14 100644
+index 46d83dd..e1abcff 100644
 --- a/ps3/gx/rsxdev_cell.c
 +++ b/ps3/gx/rsxdev_cell.c
 @@ -3,6 +3,7 @@
@@ -1527,7 +1529,7 @@ index 46d83dd..feeab14 100644
              return false;
          }
          usleep(30);
-@@ -198,8 +361,156 @@ void dev_local_free(void* ptr)
+@@ -198,8 +361,166 @@ void dev_local_free(void* ptr)
      }
  }
  
@@ -1553,6 +1555,7 @@ index 46d83dd..feeab14 100644
 +// data unsound, so it is invalidated before ZCull is used again. Depth clears keep it sound.
 +static bool zc_bound, zc_enabled, zc_dirty = true;
 +static volatile int zc_wanted = 1;
++static bool zc_paused;
 +static bool d_test, d_write, fp_depth;
 +static u32 d_func;
 +// ZCull invalidations so far (rsx_backend.c logs them): after one, ZCull rejects nothing until the next depth clear.
@@ -1563,6 +1566,15 @@ index 46d83dd..feeab14 100644
 +    zc_wanted = on;
 +    // Depth written while it was off left the culling data behind.
 +    zc_dirty = true;
++}
++
++void dev_zcull_pause(bool on)
++{
++    zc_paused = on;
++    if (on && zc_enabled) {
++        rsxSetZCullEnable(ctx, GCM_FALSE, GCM_FALSE);
++        zc_enabled = false;
++    }
 +}
 +
 +int dev_zcull(void)
@@ -1657,7 +1669,7 @@ index 46d83dd..feeab14 100644
 +static void before_draw(void)
 +{
 +    bool culls = d_func == GCM_LESS || d_func == GCM_LEQUAL || d_func == GCM_EQUAL;
-+    bool use = zc_bound && zc_wanted && d_test && culls && !fp_depth;
++    bool use = zc_bound && zc_wanted && !zc_paused && d_test && culls && !fp_depth;
 +
 +    if (tex_dirty || tex_flush_always) {
 +        rsxInvalidateTextureCache(ctx, GCM_INVALIDATE_TEXTURE);
@@ -1673,7 +1685,7 @@ index 46d83dd..feeab14 100644
 +        zc_enabled = use;
 +    }
 +    // Depth written against the cull direction (or from the program): the culling data no longer bounds the buffer.
-+    if (d_test && d_write && (!culls || fp_depth)) {
++    if (d_test && d_write && !zc_paused && (!culls || fp_depth)) {
 +        zc_dirty = true;
 +    }
 +}
@@ -1684,7 +1696,7 @@ index 46d83dd..feeab14 100644
      volatile u32* d = dst;
      const u32* s = src;
      u32 i;
-@@ -209,6 +520,7 @@ void dev_write_local(void* dst, const void* src, u32 size)
+@@ -209,6 +530,7 @@ void dev_write_local(void* dst, const void* src, u32 size)
      }
  }
  
@@ -1692,7 +1704,7 @@ index 46d83dd..feeab14 100644
  void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
  {
      const u32 seg = RING_SIZE / RING_SEGMENTS;
-@@ -225,6 +537,11 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
+@@ -225,6 +547,11 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
          rsxSetWriteBackendLabel(ctx, LABEL_RING, ++ring_value);
          flush();
          ring_fence[ring_seg] = ring_value;
@@ -1704,7 +1716,7 @@ index 46d83dd..feeab14 100644
          if (ring_fence[next] != 0) {
              wait_label(LABEL_RING, ring_fence[next]);
          }
-@@ -240,6 +557,7 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
+@@ -240,6 +567,7 @@ void* dev_ring_reserve(u32 min, u32* avail, u32* io_offset)
  void dev_ring_commit(u32 size)
  {
      ring_pos += size;
@@ -1712,7 +1724,7 @@ index 46d83dd..feeab14 100644
  }
  
  void* dev_ring_alloc(u32 size, u32* io_offset)
-@@ -254,7 +572,7 @@ void* dev_ring_alloc(u32 size, u32* io_offset)
+@@ -254,7 +582,7 @@ void* dev_ring_alloc(u32 size, u32* io_offset)
  }
  
  static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth_offset, u32 depth_pitch, u32 w,
@@ -1721,7 +1733,7 @@ index 46d83dd..feeab14 100644
  {
      gcmSurface sf;
      int i;
-@@ -274,10 +592,12 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
+@@ -274,10 +602,12 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
      sf.depthOffset = depth_offset;
      sf.depthPitch = depth_pitch;
      sf.type = GCM_SURFACE_TYPE_LINEAR;
@@ -1735,7 +1747,7 @@ index 46d83dd..feeab14 100644
      for (i = 0; i < 8; i++) {
          rsxSetViewportClip(ctx, (u8) i, (u16) w, (u16) h);
      }
-@@ -287,38 +607,98 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
+@@ -287,38 +617,98 @@ static void set_surface(u32 format, u32 color_offset, u32 color_pitch, u32 depth
  
  void dev_target(const DevTarget* t)
  {
@@ -1836,7 +1848,7 @@ index 46d83dd..feeab14 100644
  void dev_depth_bias(float units)
  {
      if (units == 0.0f) {
-@@ -338,6 +718,23 @@ void dev_blend(bool enable, u16 src, u16 dst, u16 eq)
+@@ -338,6 +728,23 @@ void dev_blend(bool enable, u16 src, u16 dst, u16 eq)
      }
  }
  
@@ -1860,7 +1872,7 @@ index 46d83dd..feeab14 100644
  void dev_alpha_test(bool enable, u32 func, u8 ref)
  {
      rsxSetAlphaTestEnable(ctx, enable ? GCM_TRUE : GCM_FALSE);
-@@ -350,6 +747,7 @@ void dev_color_mask(bool rgb, bool alpha)
+@@ -350,6 +757,7 @@ void dev_color_mask(bool rgb, bool alpha)
  {
      u32 mask = (rgb ? GCM_COLOR_MASK_R | GCM_COLOR_MASK_G | GCM_COLOR_MASK_B : 0) | (alpha ? GCM_COLOR_MASK_A : 0);
  
@@ -1868,7 +1880,7 @@ index 46d83dd..feeab14 100644
      rsxSetColorMask(ctx, mask);
  }
  
-@@ -374,12 +772,14 @@ void dev_point_size(float size)
+@@ -374,12 +782,14 @@ void dev_point_size(float size)
      rsxSetPointSize(ctx, size < 1.0f ? 1.0f : size);
  }
  
@@ -1887,7 +1899,7 @@ index 46d83dd..feeab14 100644
          rsxSetPointSpriteControl(ctx, on ? GCM_TRUE : GCM_FALSE, GCM_POINT_SPRITE_RMODE_ZERO,
                                   on ? GCM_POINT_SPRITE_TEX9 : 0);
      }
-@@ -387,20 +787,19 @@ void dev_point_sprite(bool on)
+@@ -387,20 +797,19 @@ void dev_point_sprite(bool on)
  
  void dev_line_width(float width)
  {
@@ -1910,7 +1922,7 @@ index 46d83dd..feeab14 100644
  }
  
  void dev_vertex_program(const u32 (*ucode)[4], u32 n, u32 start, u32 input_mask, u32 output_mask, u32 regs)
-@@ -422,43 +821,71 @@ void dev_vp_constants(u32 first, u32 count, const float* v)
+@@ -422,43 +831,71 @@ void dev_vp_constants(u32 first, u32 count, const float* v)
      rsxLoadVertexProgramParameterBlock(ctx, first, count, v);
  }
  
@@ -1992,7 +2004,7 @@ index 46d83dd..feeab14 100644
      g.width = t->width;
      g.height = t->height;
      g.depth = 1;
-@@ -468,9 +895,9 @@ void dev_texture(int unit, const DevTexture* t)
+@@ -468,9 +905,9 @@ void dev_texture(int unit, const DevTexture* t)
      rsxLoadTexture(ctx, (u8) unit, &g);
      // LODs in 4.8 fixed point. One level keeps DolphinPS3's 0 to 12, proven on hardware: max_lod 0 can show nothing.
      if (t->levels <= 1) {
@@ -2004,7 +2016,7 @@ index 46d83dd..feeab14 100644
      }
      rsxTextureFilter(ctx, (u8) unit, (u16) (t->lod_bias & 0x1FFF), t->min_filter, t->mag_filter,
                       GCM_TEXTURE_CONVOLUTION_QUINCUNX);
-@@ -522,6 +949,7 @@ void dev_attribs(const u32 format[16], const u32 offset[16], u32 base, u32 enabl
+@@ -522,6 +959,7 @@ void dev_attribs(const u32 format[16], const u32 offset[16], u32 base, u32 enabl
  
  void dev_draw(u32 prim, u32 count)
  {
@@ -2012,7 +2024,7 @@ index 46d83dd..feeab14 100644
      // The ring is reused: the vertex cache must not keep old data at these offsets.
      rsxInvalidateVertexCache(ctx);
      rsxDrawVertexArray(ctx, prim, 0, count);
-@@ -529,6 +957,7 @@ void dev_draw(u32 prim, u32 count)
+@@ -529,6 +967,7 @@ void dev_draw(u32 prim, u32 count)
  
  void dev_draw_indexed(u32 prim, u32 offset, u32 count)
  {
@@ -2020,7 +2032,7 @@ index 46d83dd..feeab14 100644
      // rsxDrawIndexArray writes 0x1714 once; the full invalidate (0x1710, then 0x1714 three times) as dev_draw.
      rsxInvalidateVertexCache(ctx);
      rsxDrawIndexArray(ctx, (u8) prim, offset & ~DEV_LOCAL, count, GCM_INDEX_TYPE_16B,
-@@ -561,11 +990,288 @@ void dev_flush(void)
+@@ -561,11 +1000,288 @@ void dev_flush(void)
  
  void dev_finish(void)
  {
@@ -2309,7 +2321,7 @@ index 46d83dd..feeab14 100644
  static bool init_display(void)
  {
      videoState state;
-@@ -578,22 +1284,30 @@ static bool init_display(void)
+@@ -578,22 +1294,30 @@ static bool init_display(void)
          ps3_log("rsxdev: videoGetState failed\n");
          return false;
      }
@@ -2343,7 +2355,7 @@ index 46d83dd..feeab14 100644
      for (i = 0; i < FB_COUNT; i++) {
          disp_mem[i] = dev_local_alloc(64, disp_pitch * disp_h, &disp_off[i]);
          if (disp_mem[i] == NULL) {
-@@ -601,12 +1315,14 @@ static bool init_display(void)
+@@ -601,12 +1325,14 @@ static bool init_display(void)
          }
          gcmSetDisplayBuffer((u8) i, disp_off[i], disp_pitch, disp_w, disp_h);
      }
@@ -2360,7 +2372,7 @@ index 46d83dd..feeab14 100644
          rsxSetScissor(ctx, 0, 0, (u16) disp_w, (u16) disp_h);
          rsxSetColorMask(ctx, GCM_COLOR_MASK_B | GCM_COLOR_MASK_G | GCM_COLOR_MASK_R | GCM_COLOR_MASK_A);
          rsxSetClearColor(ctx, 0xFF000000);
-@@ -624,6 +1340,199 @@ static bool init_display(void)
+@@ -624,6 +1350,199 @@ static bool init_display(void)
      return true;
  }
  
@@ -2560,7 +2572,7 @@ index 46d83dd..feeab14 100644
  bool dev_init(void)
  {
      host = memalign(1 << 20, HOST_SIZE);
-@@ -687,7 +1596,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
+@@ -687,7 +1606,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
  }
  
  // Two copies in local memory, used in turn: the RSX may still read the one the last present drew.
@@ -2570,7 +2582,7 @@ index 46d83dd..feeab14 100644
  static void* overlay_mem[2];
  static u32 overlay_off[2], overlay_serial;
  static int overlay_cur;
-@@ -704,7 +1614,7 @@ static void present_overlay(const DevOverlay* o)
+@@ -704,7 +1624,7 @@ static void present_overlay(const DevOverlay* o)
          return;
      }
      size = (u32) o->w * o->h * 4;
@@ -2579,7 +2591,7 @@ index 46d83dd..feeab14 100644
          return;
      }
      if (overlay_mem[0] == NULL) {
-@@ -728,16 +1638,223 @@ static void present_overlay(const DevOverlay* o)
+@@ -728,16 +1648,223 @@ static void present_overlay(const DevOverlay* o)
      t.height = o->h;
      t.levels = 1;
      t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
@@ -2804,7 +2816,7 @@ index 46d83dd..feeab14 100644
      float tv_aspect = disp_aspect == VIDEO_ASPECT_16_9 ? 16.0f / 9.0f : 4.0f / 3.0f;
      float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      // A picture wider than the TV keeps the full width and loses height.
-@@ -751,20 +1868,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -751,20 +1878,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      uint64_t t0;
      int i;
  
@@ -2867,7 +2879,7 @@ index 46d83dd..feeab14 100644
      dev_depth(false, GCM_NEVER + 7, false);
      dev_blend(false, GCM_ONE, GCM_ZERO, GCM_FUNC_ADD);
      dev_alpha_test(false, 0, 0);
-@@ -783,13 +1933,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -783,13 +1943,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      }
      dev_vertex_program((const u32(*)[4]) present_vp, present_vp_n, DEV_VP_SLOTS, present_vp_in, present_vp_out,
                         1);
@@ -2910,7 +2922,7 @@ index 46d83dd..feeab14 100644
      // The flip runs gcm's state reset.
      attr_valid = false;
      flush();
-@@ -803,7 +1979,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -803,7 +1989,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
          dev_debug_dump("display", flips_queued, disp_mem[b], disp_pitch, disp_w, disp_h);
      }
  #endif
