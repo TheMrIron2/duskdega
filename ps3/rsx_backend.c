@@ -189,6 +189,7 @@ typedef struct TexEntry {
     // The last copy into it, when it is in the stream being recorded: its words, and whether a draw read it since.
     u32 copy_cur, copy_from, copy_to;
     bool copy_read;
+    u8 copy_stage; // the painter's stage that made it
     bool shadow; // a copy of the characters' shadows (d_drawlist.cpp dDlst_shadowControl_c::imageDraw)
     u8 kind; // DEV_TEX_*
 } TexEntry;
@@ -220,6 +221,7 @@ static DevTarget efb_target;
 // What the draws go to: the EFB, or the scratch picture of the glow (gx_rsx_mark).
 static DevTarget scratch_target;
 static const DevTarget* draw_target = &efb_target;
+static bool side_on; // the minimap or shadows are drawn there (ps3_opt_side): a copy's clear is left out
 static void* scratch_mem;
 static u32 scratch_off;
 // MSAA: the EFB is memory of its own with two samples side by side in each pixel, or two rows of two, colour and depth.
@@ -3212,6 +3214,43 @@ static TexEntry* efb_ci_texture(const GpState* s, TexEntry* efb, u32 fmt, const 
     return out;
 }
 
+// Which stage's draw was the first to read a copy of the screen since it was made, and the copies made again unread:
+// each of the usual two takes the RSX about 1.1 ms at 1080p.
+#define COPY_USES 12
+static struct { u8 from, to; u16 w, h; u32 n; } copy_uses[COPY_USES];
+static void copy_note(const TexEntry* e, u32 to)
+{
+    int i;
+
+    for (i = 0; i < COPY_USES; i++) {
+        if (copy_uses[i].n == 0) {
+            copy_uses[i].from = e->copy_stage;
+            copy_uses[i].to = (u8) to;
+            copy_uses[i].w = (u16) e->width;
+            copy_uses[i].h = (u16) e->height;
+        }
+        if (copy_uses[i].from == e->copy_stage && copy_uses[i].to == to && copy_uses[i].w == e->width &&
+            copy_uses[i].h == e->height) {
+            copy_uses[i].n++;
+            return;
+        }
+    }
+}
+
+static void copy_log(void)
+{
+    char line[900];
+    int i, len = snprintf(line, sizeof(line), "backend: screen copies, made in > first read in, in 120 frames:");
+
+    for (i = 0; i < COPY_USES && copy_uses[i].n != 0 && len < (int) sizeof(line) - 130; i++) {
+        len += snprintf(line + len, sizeof(line) - len, " %ux%u %s > %s %u;", copy_uses[i].w, copy_uses[i].h,
+                        ps3_stage_name(copy_uses[i].from), copy_uses[i].to == 127 ? "nobody" : ps3_stage_name(copy_uses[i].to),
+                        copy_uses[i].n);
+    }
+    memset(copy_uses, 0, sizeof(copy_uses));
+    ps3_log("%s\n", line);
+}
+
 // The texture on GX map unit, from its BP registers; NULL when it cannot be read.
 static TexEntry* tex_get(const GpState* s, int unit, DevTexture* d)
 {
@@ -3236,6 +3275,9 @@ static TexEntry* tex_get(const GpState* s, int unit, DevTexture* d)
 
     e = find_efb_texture(addr, w, h);
     if (e != NULL) {
+        if (!e->copy_read) {
+            copy_note(e, s->bp[0x7E] & 0x7F);
+        }
         e->copy_read = true;
     }
     if (e != NULL && tex_is_ci(fmt) && fmt != TF_C14X2) {
@@ -3505,6 +3547,9 @@ static u32 bind_textures(const GpState* s, const TevConfig* cfg, u32 bent, int m
         }
         if (tex_memo[i].e != NULL) {
             tex_memo[i].e->frame = frame;
+            if (tex_memo[i].e->efb && !tex_memo[i].e->copy_read) {
+                copy_note(tex_memo[i].e, s->bp[0x7E] & 0x7F);
+            }
             tex_memo[i].e->copy_read = true;
 #ifdef GX_TCACHE_CHECK
             tex_check(tex_memo[i].e);
@@ -6020,7 +6065,10 @@ static void efb_copy(GpState* s)
                 DevTarget t = { e->offset, e->pitch, 0, 0, (u16) e->tex_w, (u16) e->tex_h };
 
                 e->frame = frame;
-                e->copy_seq++;
+                if (e->copy_seq++ != 0 && !e->copy_read) {
+                    copy_note(e, 127);
+                }
+                e->copy_stage = (u8) (s->bp[0x7E] & 0x7F);
                 e->shadow = half && sw == sh && fmt == 5 && !depth;
                 ps3_diag.gp_site = "EFB copy: texture pass";
                 // The copy before, if nothing read it: the recorded frame jumps over it.
@@ -6057,7 +6105,7 @@ static void efb_copy(GpState* s)
         }
     }
     ps3_diag.gp_site = "EFB copy: clear";
-    if ((v >> 11) & 1) {
+    if (((v >> 11) & 1) && !side_on) {
         u32 ar = s->bp[0x4F], gb = s->bp[0x50], cm0 = s->bp[0x41];
         u32 argb = ((ar >> 8) & 0xFF) << 24 | (ar & 0xFF) << 16 | ((gb >> 8) & 0xFF) << 8 | (gb & 0xFF);
 
@@ -6662,6 +6710,10 @@ void gx_rsx_view(const float view[12])
 }
 
 static void twin_mark_forget(void);
+// The minimap and the characters' shadows are drawn in the scratch picture, one sample a pixel, rather than in a corner of
+// the EFB with its two or four: what is copied from them takes no more (the map's copy reads the first sample only), and
+// the RSX fills, clears and reads half or a quarter of the memory. 0: in the EFB (lab).
+volatile int ps3_opt_side = 1;
 // GP thread: GXPs3Mark.
 void gx_rsx_mark(u32 mark)
 {
@@ -6671,10 +6723,18 @@ void gx_rsx_mark(u32 mark)
     // A clouds' layer still open is laid over the picture now: the glow's target is the layer's own memory, and over itself
     // the RSX hangs.
     cloud_step(NULL, false);
-    switch (mark) {
+    // 7: as 1, for the passes above; the rest is the size of the corner to clear first, in GX pixels (0: all is drawn over).
+    const bool side = (mark & 0xFF) == 7;
+
+    if ((side && !(ps3_opt_side && ps3_scratch_ready)) || (mark == 2 && draw_target == &efb_target)) {
+        return;
+    }
+    side_on = side || (side_on && mark != 1 && mark != 2);
+    switch (mark & 0xFF) {
     case 1:
     case 2:
-        if (mark == 1 && ps3_scratch_ready) {
+    case 7:
+        if (mark != 2 && ps3_scratch_ready) {
             scratch_target = efb_target;
             scratch_target.color_offset = scratch_off;
             scratch_target.color_pitch = EFB_PITCH;
@@ -6685,6 +6745,11 @@ void gx_rsx_mark(u32 mark)
                 scratch_target.depth_pitch = EFB_PITCH;
             }
             draw_target = &scratch_target;
+            if (side && (mark >> 8) != 0) {
+                dev_target(draw_target);
+                dev_scissor(0, 0, scale_x(mark >> 8), scale_y(mark >> 8));
+                dev_clear(true, true, false, twin.clear, 0);
+            }
         } else {
             dev_barrier();
             draw_target = &efb_target;
@@ -7473,6 +7538,7 @@ static void twin_frame(u32 xfb)
                 (u32) (twin_us[0] / 9576), (u32) (twin_us[1] / 9576), (u32) (twin_us[2] / 9576),
                 (u32) (twin_us[3] / 9576), dev_ring_used >> 10, twin_skipped[0] / 120, twin_skipped[1] / 120);
         twin_skipped[0] = twin_skipped[1] = 0;
+        copy_log();
         memset(twin_us, 0, sizeof(twin_us));
         if (load.frames != 0) {
             ps3_log("backend: load: RSX %u us a picture, most %u, %u of %u frames over 16.6 ms; samples %u (4 in %u frames), "

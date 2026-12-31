@@ -50,6 +50,7 @@ extern "C" volatile int ps3_opt_anmstat; // J3DModel.cpp: skeleton census
 extern "C" volatile int ps3_opt_mapprobe; // d_map_path.cpp: minimap rooms checked by value
 extern "C" volatile int ps3_opt_bgbox; // d_bg_s.cpp: ground checks skip places outside their box
 extern "C" volatile int ps3_opt_copybar; // rsx_backend.c: lab, waits around copy passes
+extern "C" volatile int ps3_opt_side; // rsx_backend.c: the minimap and shadows in the scratch picture
 extern "C" volatile int ps3_opt_aniso;   // rsx_backend.c: the most anisotropy
 extern "C" volatile int ps3_opt_loadadd; // rsx_backend.c: us a picture is taken to need more
 extern "C" volatile int ps3_opt_ccpack; // c_cc_s.cpp: push-overlap pair filters on a packed array
@@ -1215,6 +1216,7 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "mapprobe")) ps3_opt_mapprobe = n1;
         else if (!std::strcmp(a, "anmstat")) ps3_opt_anmstat = n1;
         else if (!std::strcmp(a, "copybar")) ps3_opt_copybar = n1;
+        else if (!std::strcmp(a, "side")) ps3_opt_side = n1;
         else if (!std::strcmp(a, "aniso")) ps3_opt_aniso = n1;
         else if (!std::strcmp(a, "loadadd")) ps3_opt_loadadd = n1;
         else if (!std::strcmp(a, "texflush")) dev_set_tex_flush_always(n1);
