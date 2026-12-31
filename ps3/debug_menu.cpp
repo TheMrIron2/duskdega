@@ -51,6 +51,7 @@ extern "C" volatile int ps3_opt_mapprobe; // d_map_path.cpp: minimap rooms check
 extern "C" volatile int ps3_opt_bgbox; // d_bg_s.cpp: ground checks skip places outside their box
 extern "C" volatile int ps3_opt_copybar; // rsx_backend.c: lab, waits around copy passes
 extern "C" volatile int ps3_opt_final; // rsx_backend.c: tint, glow and samples in one pass
+extern "C" volatile int ps3_opt_view; // rsx_backend.c: the 3D picture smaller under load
 extern "C" volatile int ps3_opt_side; // rsx_backend.c: the minimap and shadows in the scratch picture
 extern "C" volatile int ps3_opt_aniso;   // rsx_backend.c: the most anisotropy
 extern "C" volatile int ps3_opt_loadadd; // rsx_backend.c: us a picture is taken to need more
@@ -1218,6 +1219,7 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "anmstat")) ps3_opt_anmstat = n1;
         else if (!std::strcmp(a, "copybar")) ps3_opt_copybar = n1;
         else if (!std::strcmp(a, "side")) ps3_opt_side = n1;
+        else if (!std::strcmp(a, "view")) ps3_opt_view = n1;
         else if (!std::strcmp(a, "final")) ps3_opt_final = n1;
         else if (!std::strcmp(a, "aniso")) ps3_opt_aniso = n1;
         else if (!std::strcmp(a, "loadadd")) ps3_opt_loadadd = n1;

@@ -117,8 +117,16 @@ void gx_rsx_set_efb_scale(float sx, float sy)
     xfb_max_h = (u32) (576 * efb_sy + 0.999f);
 }
 
-static u32 scale_x(u32 v) { return (u32) ((float) v * efb_sx + 0.5f); }
-static u32 scale_y(u32 v) { return (u32) ((float) v * efb_sy + 0.5f); }
+// The 3D picture alone may be drawn smaller under load, in a corner of the EFB: final_pass makes it whole again, and what is
+// drawn from there on (the HUD), the scratch picture and the copies keep their size. Set for a whole recording (twin_record).
+static float view_fx = 1.0f, view_fy = 1.0f;
+static bool in_view(void);
+static float view_sx(void) { return in_view() ? efb_sx * view_fx : efb_sx; }
+static float view_sy(void) { return in_view() ? efb_sy * view_fy : efb_sy; }
+static u32 scale_x(u32 v) { return (u32) ((float) v * view_sx() + 0.5f); }
+static u32 scale_y(u32 v) { return (u32) ((float) v * view_sy() + 0.5f); }
+static u32 full_x(u32 v) { return (u32) ((float) v * efb_sx + 0.5f); }
+static u32 full_y(u32 v) { return (u32) ((float) v * efb_sy + 0.5f); }
 extern volatile int ps3_finish_line;
 #define dev_finish() (ps3_finish_line = __LINE__, (dev_finish)())
 #define FP_CACHE 2048
@@ -221,6 +229,7 @@ static DevTarget efb_target;
 // What the draws go to: the EFB, or the scratch picture of the glow (gx_rsx_mark).
 static DevTarget scratch_target;
 static const DevTarget* draw_target = &efb_target;
+static bool in_view(void) { return draw_target == &efb_target; }
 // Once the 3D picture is done it goes to the display buffer in one pass (final_pass); what comes after it, the HUD, is
 // drawn there, one sample a pixel.
 static DevTarget final_target;
@@ -250,8 +259,11 @@ static struct {
     u32 frames, over, most, changes[2], on4; uint64_t sum; // for the log
 } load = { .samples = 2, .need = 60, .since = 300, .ratio = 1.3f };
 // Level 1: less anisotropy. 2: also half of the sprites that bend the picture (heat haze: 4 to 5 ms at 1080p), and no blur
-// behind a target.
-#define LOAD_LEVELS 2
+// behind a target. 3 and 4: the 3D picture smaller, more so in width, where two samples help. The HUD stays as it is.
+#define LOAD_LEVELS 4
+static const float load_view[LOAD_LEVELS + 1][2] = { { 1, 1 }, { 1, 1 }, { 1, 1 }, { 0.88f, 0.95f }, { 0.75f, 0.85f } };
+volatile int ps3_opt_view = 1;     // 0: never smaller
+static bool final_seen;            // the last recording had a final pass
 volatile int ps3_load_level;       // for the game's thread
 volatile int ps3_opt_loadadd;      // lab: us more than measured
 static u32 pace_level;             // the recording's level
@@ -2144,10 +2156,10 @@ static bool apply_state(const GpState* s)
     offset[1] = u2f(x[0x1E]) - (float) oy - shift;
     offset[2] = (u2f(x[0x1F]) - (memo.vp_olddepth ? u2f(x[0x1C]) : 0.0f)) / 16777215.0f;
     offset[3] = 0.0f;
-    scale[0] *= efb_sx;
-    scale[1] *= efb_sy;
-    offset[0] *= efb_sx;
-    offset[1] *= efb_sy;
+    scale[0] *= view_sx();
+    scale[1] *= view_sy();
+    offset[0] *= view_sx();
+    offset[1] *= view_sy();
     if (layer) {
         scale[0] *= 0.5f;
         scale[1] *= 0.5f;
@@ -2222,8 +2234,8 @@ static bool apply_state(const GpState* s)
     }
     // Hardware cull values: 1 culls back faces, 2 front faces. GX front faces are clockwise on the screen.
     dev_cull(cull == 2 || cull == 3, cull == 1 || cull == 3);
-    dev_line_width((float) (s->bp[0x22] & 0xFF) / 6.0f * efb_sy);
-    dev_point_size((float) ((s->bp[0x22] >> 8) & 0xFF) / 6.0f * efb_sy);
+    dev_line_width((float) (s->bp[0x22] & 0xFF) / 6.0f * view_sy());
+    dev_point_size((float) ((s->bp[0x22] >> 8) & 0xFF) / 6.0f * view_sy());
     return apply_alpha_test(s);
 }
 
@@ -5596,8 +5608,8 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
     // Without it (depths, and the map's colour numbers, whose mean would be another colour) the first one is read.
     const u32 samples = depth ? efb_target.samples : draw_target->samples;
     const float left = samples > 1 && !mean ? -0.25f : 0.0f, top = samples == 4 ? left : 0.0f;
-    float u0 = (float) sx * efb_sx / (float) efb_w, u1 = (float) (sx + sw) * efb_sx / (float) efb_w;
-    float v0 = (float) sy * efb_sy / (float) efb_h, v1 = (float) (sy + sh) * efb_sy / (float) efb_h;
+    float u0 = (float) sx * view_sx() / (float) efb_w, u1 = (float) (sx + sw) * view_sx() / (float) efb_w;
+    float v0 = (float) sy * view_sy() / (float) efb_h, v1 = (float) (sy + sh) * view_sy() / (float) efb_h;
     if (samples > 1) {
         // Whole pixels, as the scissor of the draws has them: a filtered read a part of a pixel further takes in the
         // column beyond the picture.
@@ -6002,7 +6014,10 @@ static void final_pass(void)
     const float a2 = tint ? (float) (final_mix >> 8 & 0xFF) / 255.0f : 0.0f;
     const TexEntry* const e = glow && last_copy != NULL && last_copy->used && last_copy->efb && last_copy->width == 152 ? last_copy : NULL;
     // The picture is a corner of the EFB (608x448 of 640x528); the glow's texture is all picture.
-    const u32 w = scale_x(608), h = scale_y(448);
+    const u32 w = full_x(608), h = full_y(448), vw = scale_x(608), vh = scale_y(448);
+    // Made larger, the outermost pixels' middles must not lie beyond the picture's, or the filter takes in what is outside
+    // (half a pixel to spare).
+    const float ix = vw < w ? 1.0f - 0.5f * (float) vw / (float) w : 0.0f, iy = vh < h ? 1.0f - 0.5f * (float) vh / (float) h : 0.0f;
     const float scale[4] = { (float) w * 0.5f, (float) h * -0.5f, 0.5f, 0.0f };
     const float offset[4] = { (float) w * 0.5f, (float) h * 0.5f, 0.5f, 0.0f };
     FinalVertex* q;
@@ -6044,8 +6059,8 @@ static void final_pass(void)
         q[i].pos[1] = clip[i][1];
         q[i].pos[2] = 0.5f;
         q[i].pos[3] = 1.0f;
-        q[i].tc[0][0] = u * (float) w / (float) efb_w;
-        q[i].tc[0][1] = v * (float) h / (float) efb_h;
+        q[i].tc[0][0] = (u != 0.0f ? (float) vw - ix : ix) / (float) efb_w;
+        q[i].tc[0][1] = (v != 0.0f ? (float) vh - iy : iy) / (float) efb_h;
         q[i].tc[0][2] = u;
         q[i].tc[0][3] = v;
         for (c = 0; c < 3; c++) {
@@ -6103,7 +6118,7 @@ static void final_pass(void)
     }
     bound_layout = NULL;
     dev_draw(DEV_PRIM_QUADS, 4);
-    final_on = true;
+    final_on = final_seen = true;
     draw_target = &final_target;
     efb_bound = false;
     fp_current = NULL;
@@ -6156,7 +6171,7 @@ static void efb_copy(GpState* s)
 
         ps3_diag.gp_site = "EFB copy: XFB lookup";
         lines = lines > XFB_MAX_HEIGHT ? XFB_MAX_HEIGHT : lines;
-        if (((v >> 11) & 1) && sx == 0 && sy == 0 && lines == sh && scan_out(addr, scale_x(sw), scale_y(sh))) {
+        if (((v >> 11) & 1) && sx == 0 && sy == 0 && lines == sh && scan_out(addr, full_x(sw), full_y(sh))) {
             x = NULL;
             scanned = true;
             if (aa.on && !final_on) {
@@ -6178,7 +6193,7 @@ static void efb_copy(GpState* s)
         if (x != NULL) {
             static const float ident[28] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
                                              255, 255, 255, 255, 1 / 255.0f, 1 / 255.0f, 1 / 255.0f, 1 / 255.0f };
-            u32 out_w = scale_x(sw), out_h = scale_y(lines);
+            u32 out_w = full_x(sw), out_h = full_y(lines);
             out_h = out_h > xfb_max_h ? xfb_max_h : out_h;
             DevTarget t = { x->offset, EFB_PITCH, 0, 0, (u16) out_w, (u16) out_h };
             const FpEntry* fp = copy_program(ident, false);
@@ -6187,7 +6202,7 @@ static void efb_copy(GpState* s)
             x->height = (u16) out_h;
             if (fp != NULL) {
                 ps3_diag.gp_site = "EFB copy: XFB pass";
-                copy_pass(&t, sx, sy, sw, sh, fp, out_h != scale_y(sh), false, true);
+                copy_pass(&t, sx, sy, sw, sh, fp, view_fx != 1.0f || out_h != full_y(sh), false, true);
             }
             stats.xfb_copies++;
         }
@@ -6207,7 +6222,7 @@ static void efb_copy(GpState* s)
             const FpEntry* fp = copy_program(colmat, depth);
 
             // At the internal resolution: the GX size stays the key, the RSX texture is scaled.
-            u32 tw = scaled_copies ? scale_x(dw) : dw, th = scaled_copies ? scale_y(dh) : dh;
+            u32 tw = scaled_copies ? full_x(dw) : dw, th = scaled_copies ? full_y(dh) : dh;
 
             tw = tw < 1 ? 1 : tw;
             th = th < 1 ? 1 : th;
@@ -6288,7 +6303,12 @@ static void efb_copy(GpState* s)
         twin.clear = argb;
         dev_target(draw_target);
         efb_bound = true;
-        dev_scissor(scale_x(sx), scale_y(sy), scale_x(sx + sw) - scale_x(sx), scale_y(sy + sh) - scale_y(sy));
+        if ((v >> 14) & 1) {
+            // All of it: the next picture may be a larger one.
+            dev_scissor(full_x(sx), full_y(sy), full_x(sx + sw) - full_x(sx), full_y(sy + sh) - full_y(sy));
+        } else {
+            dev_scissor(scale_x(sx), scale_y(sy), scale_x(sx + sw) - scale_x(sx), scale_y(sy + sh) - scale_y(sy));
+        }
         if (scanned && ps3_opt_gpuprof > 2) {
             dev_stamp(500);
             dev_barrier();
@@ -6786,6 +6806,7 @@ static void apply_efb_scale(void)
     efb_realloc = false;
     batch_flush();
     dev_finish();
+    view_fx = view_fy = 1.0f;
     // The EFB copies were made at the old scale.
     free_textures(false);
     release_efb();
@@ -6901,7 +6922,7 @@ void gx_rsx_mark(u32 mark)
     const bool side = (mark & 0xFF) == 7;
     const u32 lines = (mark >> 8) & 0xFFF;
 
-    if ((side && !(ps3_opt_side && ps3_scratch_ready && scale_y(lines) * EFB_PITCH <= scratch_size)) || (mark == 2 && draw_target == &efb_target)) {
+    if ((side && !(ps3_opt_side && ps3_scratch_ready && full_y(lines) * EFB_PITCH <= scratch_size)) || (mark == 2 && draw_target == &efb_target)) {
         return;
     }
     side_on = side || (side_on && mark != 1 && mark != 2);
@@ -7033,6 +7054,15 @@ static void twin_record(void)
     }
     aa_step();
     pace_level = load.level;
+    {
+        // Only where there is a final pass to make it whole: without one the HUD is in the EFB too.
+        const float* const f = load_view[aa.on && final_seen && ps3_opt_view ? load.level : 0];
+
+        view_fx = f[0];
+        view_fy = f[1];
+        final_seen = false;
+        memo.state_ok = false;
+    }
     dev_capture_begin(twin.stream[k], twin.stream_io[k], TWIN_STREAM_BYTES);
     twin.nsame = 0;
     dev_state_forget();
@@ -7491,7 +7521,7 @@ static void load_step(u32 us, u32 samples, u32 level)
         load.calm = 0;
         if (both && load.samples == 4) {
             load_change(2, load.level, false);
-        } else if (++load.hot >= 2 && load.level < LOAD_LEVELS) {
+        } else if (++load.hot >= 2 && load.level < (ps3_opt_view ? LOAD_LEVELS : 2)) {
             load_change(load.samples, load.level + 1, false);
         }
         return;
