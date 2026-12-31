@@ -576,8 +576,27 @@ What the pixel programs did for nothing, and no longer do (2026-12-31):
 
 The four water layers went from 7, 23, 29 and 12 instructions (with their
 constants) to 6, 12, 10 and 9, the ground from 11 to 9. `prog_test` compares all of it with
-the reference. The time on the PS3 is not measured yet: a heavy picture's log
-now also lists the draws of its longest stage ("heavy draw").
+the reference. On the PS3 (2x, 1080p) Hyrule Field then averages 13.5 to 16.8 ms
+a picture, mostly 59 to 60 fps. Swimming in the fishing pond still takes 19 to
+21 ms (44 to 52 fps). A heavy picture's log now also lists the draws of its
+longest stage ("heavy draw").
+
+What was left of the GameCube's way to the screen in that log, and went next
+(looks checked in RPCS3, time on the PS3 not measured yet):
+
+- **The screen copy after the particles** (1.1 ms). In most scenes only the
+  glow read it, to threshold it at half size and copy that to a quarter.
+  `bright_pass` goes from the picture to the quarter size in one pass.
+- **Screen copies in advance.** The painter marks them (`GXPs3Mark(13)`) and
+  the first draw that reads one makes it (`copy_late`). The Palace of Twilight
+  made three a picture for nobody. What is still made reads every second line.
+  A copy left out altogether is wrong only if something reads it: the water did.
+- **The pond's murk** (2.7 ms). A hundred soft squares below the surface, each
+  whole. Now fifty, each with the strength of two, cut to the part their
+  picture shows (`dKyr_mud_draw`).
+
+Next: the leaf cut-outs in Hyrule Field (up to 2.4 ms a draw), the final pass
+(2 ms) and the minimap (0.7 to 0.9 ms).
 
 ## 5. Custom package artwork
 

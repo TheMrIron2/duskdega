@@ -189,6 +189,9 @@ typedef struct TexEntry {
     // The last copy into it, when it is in the stream being recorded: its words, and whether a draw read it since.
     u32 copy_cur, copy_from, copy_to;
     bool copy_read;
+    // A copy the painter asked for (GXPs3Mark 13) and no draw has read yet: it is made at the first read (copy_late).
+    const void* late_fp; // its program; NULL: none waits
+    u16 late[4];         // the EFB rectangle, GX pixels
     u8 copy_stage; // the painter's stage that made it
     bool shadow; // a copy of the characters' shadows (d_drawlist.cpp dDlst_shadowControl_c::imageDraw)
     u8 kind; // DEV_TEX_*
@@ -4368,6 +4371,9 @@ static u32 tex_offsets(const GpState* s, int prim)
     return d == 0 || mask == 0 ? 0 : kind << 16 | d << 8 | mask;
 }
 
+static bool copy_waiting; // some copy of the screen waits for its first reader
+static void copy_late(TexEntry* e);
+
 static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uint64_t* t)
 {
     VtxLayout* l;
@@ -4615,6 +4621,14 @@ static const VtxLayout* draw_setup(GpState* s, int prim, int vat, u32 count, uin
         memo.tex_ok = textures_bound;
     }
     memo.tex_bp = s->bp_gen;
+    if (copy_waiting) {
+        for (i = 0; i < 8; i++) {
+            if (((memo.tex_used >> i) & 1) && tex_memo[i].e != NULL && tex_memo[i].e->late_fp != NULL) {
+                copy_late(tex_memo[i].e);
+                return draw_setup(s, prim, vat, count, t);
+            }
+        }
+    }
     twin_mark_copy();
     ps3_prof_lap(PROF_DRAW_TEX, t);
     if (trace_left != 0) {
@@ -5693,6 +5707,12 @@ static const FpEntry* copy_program(const float colmat[28], bool depth)
 // Lab: 1 = a full wait for the RSX's earlier draws before and after each copy pass (dev_barrier), 0 = none (the
 // target switch on each side already makes the next draw flush the texture cache): what the waits cost.
 volatile int ps3_opt_copybar = 0;
+static bool copy_thin; // the next pass halves the lines by leaving out every second one
+
+// The screen copies the painter makes in case water, haze or the glow wants them: only when a draw reads one
+// (copy_late). lab: 0 at once
+volatile int ps3_opt_latecopy = 1;
+static bool copy_later;   // GXPs3Mark 13: the next copy can wait
 
 static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, const FpEntry* fp, bool linear,
                       bool depth, bool mean)
@@ -5716,6 +5736,11 @@ static void copy_pass(const DevTarget* dst, u32 sx, u32 sy, u32 sw, u32 sh, cons
         u1 = ((float) scale_x(sx + sw) + left) / (float) efb_w;
         v0 = ((float) scale_y(sy) + top) / (float) efb_h;
         v1 = ((float) scale_y(sy + sh) + top) / (float) efb_h;
+    }
+    if (copy_thin) {
+        // The middle of every second line rather than between the two: half of the EFB's memory is read.
+        v0 -= 0.5f / (float) efb_h;
+        v1 -= 0.5f / (float) efb_h;
     }
     const float tc[4][2] = { { u0, v0 }, { u1, v0 }, { u1, v1 }, { u0, v1 } };
     CopyVertex* q;
@@ -6102,10 +6127,37 @@ static bool cg_load(FpEntry* e, const u8* file)
     return true;
 }
 
+// A position and three interpolants of four, as they come; NULL without memory.
+static VpEntry* wide_vp(void)
+{
+    static VpEntry vp;
+
+    if (vp.ucode == NULL) {
+        const VpSrc z = vp_t(0, NULL);
+        int i;
+
+        vp_init(&vp_scratch);
+        vp_op(&vp_scratch, VOP_MOV, VP_OUT(VO_POS), 0xF, false, vp_in(VA_POS, NULL), z, z);
+        for (i = 0; i < 3; i++) {
+            vp_op(&vp_scratch, VOP_MOV, VP_OUT(VO_TC0 + i), 0xF, false, vp_in(VA_TEX0 + i, NULL), z, z);
+        }
+        vp_end(&vp_scratch);
+        if ((vp.ucode = malloc(16u * vp_scratch.n)) == NULL) {
+            return NULL;
+        }
+        memcpy(vp.ucode, vp_scratch.w, 16u * vp_scratch.n);
+        vp.n = (u16) vp_scratch.n;
+        vp.slot = -1;
+        vp.regs = 1;
+        vp.inputs = vp_scratch.input_mask;
+        vp.outputs = vp_scratch.output_mask;
+    }
+    return &vp;
+}
+
 static void final_pass(void)
 {
     static FpEntry fp[2];
-    static VpEntry vp;
     static int made;
     static const float clip[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
     const bool glow = final_mix >> 16 & 1, tint = final_mix >> 17 & 1, inverse = final_mix >> 18 & 1;
@@ -6122,24 +6174,7 @@ static void final_pass(void)
     int i, c;
 
     if (made == 0) {
-        const VpSrc z = vp_t(0, NULL);
-
-        vp_init(&vp_scratch);
-        vp_op(&vp_scratch, VOP_MOV, VP_OUT(VO_POS), 0xF, false, vp_in(VA_POS, NULL), z, z);
-        for (i = 0; i < 3; i++) {
-            vp_op(&vp_scratch, VOP_MOV, VP_OUT(VO_TC0 + i), 0xF, false, vp_in(VA_TEX0 + i, NULL), z, z);
-        }
-        vp_end(&vp_scratch);
-        vp.ucode = malloc(16u * vp_scratch.n);
-        made = vp.ucode != NULL && cg_load(&fp[0], final_add_fpo) && cg_load(&fp[1], final_inverse_fpo) ? 1 : -1;
-        if (made > 0) {
-            memcpy(vp.ucode, vp_scratch.w, 16u * vp_scratch.n);
-            vp.n = (u16) vp_scratch.n;
-            vp.slot = -1;
-            vp.regs = 1;
-            vp.inputs = vp_scratch.input_mask;
-            vp.outputs = vp_scratch.output_mask;
-        }
+        made = wide_vp() != NULL && cg_load(&fp[0], final_add_fpo) && cg_load(&fp[1], final_inverse_fpo) ? 1 : -1;
         ps3_log("backend: final pass %s: %u words, %u registers\n", made > 0 ? "ready" : "not available", fp[0].words, fp[0].regs);
     }
     // (With the samples just turned off the painter's word came too late: a picture without tint and glow.)
@@ -6203,7 +6238,7 @@ static void final_pass(void)
     dev_texture(1, &t);
     tex_bind(0, NULL);
     tex_bind(1, NULL);
-    use_vp(&vp);
+    use_vp(wide_vp());
     use_fp(&fp[inverse]);
     for (i = 0; i < 16; i++) {
         dev_attrib(i, 0, 0, 0, VTX_F32);
@@ -6222,6 +6257,81 @@ static void final_pass(void)
     tex_forget();
 }
 
+// The glow's first picture, straight from the EFB (shaders/bright.fcg). It took a copy of the whole screen, a pass over half
+// of it and a smaller copy: some 1.5 ms at 1080p, in every place with glow.
+volatile int ps3_opt_bright = 1; // for the painter
+static bool bright_next;         // GXPs3Mark 12: the next copy is this pass
+static u32 bright_point;
+extern const u8 bright_fpo[];
+
+static bool bright_pass(const DevTarget* dst)
+{
+    static FpEntry fp;
+    static int made;
+    static const float clip[4][2] = { { -1, 1 }, { 1, 1 }, { 1, -1 }, { -1, -1 } };
+    const float scale[4] = { dst->width * 0.5f, dst->height * -0.5f, 0.5f, 0.0f };
+    const float offset[4] = { dst->width * 0.5f, dst->height * 0.5f, 0.5f, 0.0f };
+    const float w = (float) scale_x(608) / (float) efb_w, h = (float) scale_y(448) / (float) efb_h;
+    FinalVertex* q;
+    DevTexture t;
+    u32 io;
+    int i;
+
+    if (made == 0) {
+        made = wide_vp() != NULL && cg_load(&fp, bright_fpo) ? 1 : -1;
+        ps3_log("backend: bright pass %s: %u words, %u registers\n", made > 0 ? "ready" : "not available", fp.words, fp.regs);
+    }
+    if (made < 0 || (q = dev_ring_alloc(4 * sizeof(FinalVertex), &io)) == NULL) {
+        ps3_opt_bright = made < 0 ? 0 : ps3_opt_bright;
+        return false;
+    }
+    memset(q, 0, 4 * sizeof(FinalVertex));
+    for (i = 0; i < 4; i++) {
+        const float u = clip[i][0] > 0 ? w : 0.0f, v = clip[i][1] < 0 ? h : 0.0f;
+
+        q[i].pos[0] = clip[i][0];
+        q[i].pos[1] = clip[i][1];
+        q[i].pos[2] = 0.5f;
+        q[i].pos[3] = 1.0f;
+        // A pixel here is 4x4 of the picture: between its two left and its two right columns, the middle lines.
+        q[i].tc[0][0] = u - 1.0f / (float) efb_w;
+        q[i].tc[0][2] = u + 1.0f / (float) efb_w;
+        q[i].tc[0][1] = q[i].tc[0][3] = v;
+        q[i].tc[1][0] = (float) bright_point / -255.0f;
+    }
+    dev_target(dst);
+    efb_bound = false;
+    dev_viewport(scale, offset);
+    dev_scissor(0, 0, dst->width, dst->height);
+    dev_depth(false, DEV_FUNC_NEVER + 7, false);
+    dev_blend(false, DEV_ONE, DEV_ZERO, DEV_EQ_ADD);
+    dev_alpha_test(false, 0, 0);
+    dev_color_mask(true, true);
+    dev_cull(false, false);
+    memset(&t, 0, sizeof(t));
+    t.offset = efb_target.color_offset;
+    t.pitch = efb_target.color_pitch;
+    t.width = (u16) (efb_w * (efb_target.samples > 1 ? 2 : 1));
+    t.height = (u16) (efb_h * (efb_target.samples == 4 ? 2 : 1));
+    t.levels = 1;
+    t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
+    t.min_filter = t.mag_filter = DEV_FILTER_LINEAR;
+    dev_texture(0, &t);
+    tex_bind(0, NULL);
+    use_vp(wide_vp());
+    use_fp(&fp);
+    for (i = 0; i < 16; i++) {
+        dev_attrib(i, 0, 0, 0, VTX_F32);
+    }
+    dev_attrib(VA_POS, io, sizeof(FinalVertex), 4, VTX_F32);
+    for (i = 0; i < 3; i++) {
+        dev_attrib(VA_TEX0 + i, io + 16 + 16 * (u32) i, sizeof(FinalVertex), 4, VTX_F32);
+    }
+    bound_layout = NULL;
+    dev_draw(DEV_PRIM_QUADS, 4);
+    return true;
+}
+
 static void final_end(void)
 {
     final_on = false;
@@ -6231,6 +6341,29 @@ static void final_end(void)
     dev_zcull_pause(false);
 }
 
+// A draw is about to read a copy that waits: made now, of what the EFB holds before that draw.
+static void copy_late(TexEntry* e)
+{
+    const DevTarget t = { e->offset, e->pitch, 0, 0, (u16) e->tex_w, (u16) e->tex_h };
+    const FpEntry* fp = e->late_fp;
+    const DevTarget* const was = draw_target;
+    const u32 stage = gp_stage;
+
+    e->late_fp = NULL;
+    stage_to(97);
+    draw_target = &efb_target;
+    copy_thin = true;
+    copy_pass(&t, e->late[0], e->late[1], e->late[2], e->late[3], fp, true, false, true);
+    copy_thin = false;
+    draw_target = was;
+    e->copy_cur = twin.cur;
+    e->copy_read = true;
+    fp_current = NULL;
+    memo.state_ok = false;
+    tex_forget();
+    stage_to(stage);
+}
+
 static void efb_copy(GpState* s)
 {
     u32 v = s->bp[BP_EFB_COPY], tl = s->bp[0x49], wh = s->bp[0x4A];
@@ -6238,7 +6371,9 @@ static void efb_copy(GpState* s)
     u32 addr = (s->bp[0x4B] & 0xFFFFFF) << 5;
     uint64_t t = ps3_prof_now();
     bool scanned = false;
+    const bool later = copy_later, bright = bright_next;
 
+    copy_later = bright_next = false;
     batch_flush();
     cloud_step(s, false);
     stage_to((v >> 14) & 1 ? 100 : (s->bp[0x7E] & 0x7F) == 0 ? 97 : s->bp[0x7E] & 0x7F);
@@ -6342,6 +6477,7 @@ static void efb_copy(GpState* s)
                 }
             }
             if (e != NULL && e->used && fp != NULL) {
+                uint64_t start = t;
                 DevTarget t = { e->offset, e->pitch, 0, 0, (u16) e->tex_w, (u16) e->tex_h };
 
                 e->frame = frame;
@@ -6349,6 +6485,20 @@ static void efb_copy(GpState* s)
                     copy_note(e, 127);
                 }
                 e->copy_stage = (u8) (s->bp[0x7E] & 0x7F);
+                e->late_fp = NULL;
+                if (later && half && !depth && ((v >> 11) & 1) == 0) {
+                    e->late_fp = fp;
+                    e->late[0] = (u16) sx;
+                    e->late[1] = (u16) sy;
+                    e->late[2] = (u16) sw;
+                    e->late[3] = (u16) sh;
+                    e->copy_read = false;
+                    e->copy_to = 0;
+                    copy_waiting = true;
+                    tex_forget();
+                    ps3_prof_lap(PROF_COPY, &start);
+                    return;
+                }
                 last_copy = e;
                 e->shadow = half && sw == sh && fmt == 5 && !depth;
                 ps3_diag.gp_site = "EFB copy: texture pass";
@@ -6363,7 +6513,9 @@ static void efb_copy(GpState* s)
 
                     dev_skip_begin(&skip);
                     // GX_CTF_R8 is the map (d_map_path.cpp), read back with a palette.
-                    copy_pass(&t, sx, sy, sw, sh, fp, half, depth, !depth && (intensity || fmt != 8));
+                    if (!bright || !bright_pass(&t)) {
+                        copy_pass(&t, sx, sy, sw, sh, fp, half, depth, !depth && (intensity || fmt != 8));
+                    }
                     e->copy_cur = twin.cur;
                     e->copy_from = skip.at;
                     e->copy_to = dev_skip_end(&skip);
@@ -7061,6 +7213,13 @@ void gx_rsx_mark(u32 mark)
         break;
     case 11:
         final_mix = mark >> 8;
+        break;
+    case 12:
+        bright_point = mark >> 8 & 0xFF;
+        bright_next = true;
+        break;
+    case 13:
+        copy_later = ps3_opt_latecopy != 0;
         break;
     case 6:
         dof_armed = false;

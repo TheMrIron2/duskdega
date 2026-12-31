@@ -1,0 +1,13 @@
+// The glow's first step (rsx_backend.c bright_pass): the picture straight into a quarter of its width and height, only
+// what is bright. The GameCube copied the whole screen, drew the bright of it at half the size and copied that smaller.
+// Two reads, each the mean of 2x2 texels, and what is over the threshold of each: colour * (r/4 + g/4 + b/2 - point).
+//   at.xy, at.zw: the two places;  low.x: -point
+void main(float4 at : TEXCOORD0, float4 low : TEXCOORD1, uniform sampler2D screen : TEXUNIT0, out half4 color : COLOR)
+{
+    half3 a = tex2D(screen, at.xy).rgb;
+    half3 b = tex2D(screen, at.zw).rgb;
+    half3 k = half3(0.25h, 0.25h, 0.5h);
+    half p = saturate(dot(a, k) + low.x);
+    half q = saturate(dot(b, k) + low.x);
+    color = half4((a * p + b * q) * 0.5h, 1.0h);
+}
