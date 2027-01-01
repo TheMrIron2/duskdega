@@ -6260,6 +6260,7 @@ static void final_pass(void)
 // The glow's first picture (shaders/bright.fcg), from the half-size copy of the screen that waits for a reader (copy_late).
 // Straight from the EFB it is one pass less, but took the PS3 2.0 ms: reading memory with samples in wide steps costs as
 // much as reading all of it. The copy takes 1.1 ms, and other readers share it.
+volatile int ps3_opt_glow = 1;   // lab: 0 makes the glow's pictures at the scale of the rest
 volatile int ps3_opt_bright = 1; // for the painter; 2 (lab): straight from the EFB
 static bool bright_next;         // GXPs3Mark 12: the next copy is this pass
 static u32 bright_point;
@@ -6278,7 +6279,8 @@ static bool bright_pass(const DevTarget* dst, const TexEntry* half)
     const float h = half != NULL ? 1.0f : (float) scale_y(448) / (float) efb_h;
     // A pixel here is 4x4 of the picture: between its two left and its two right columns, the middle lines. Of the copy it
     // is 2x2: its left and its right column, between the lines.
-    const float side = half != NULL ? 0.5f / (float) half->tex_w : 1.0f / (float) efb_w;
+    // At half the glow's sharpness it is 4x4 of the copy: between its two left and its two right columns, the middle lines.
+    const float side = half != NULL ? (half->tex_w > dst->width * 3u ? 1.0f : 0.5f) / (float) half->tex_w : 1.0f / (float) efb_w;
     FinalVertex* q;
     DevTexture t;
     u32 io;
@@ -6461,6 +6463,12 @@ static void efb_copy(GpState* s)
             // At the internal resolution: the GX size stays the key, the RSX texture is scaled.
             u32 tw = scaled_copies ? scale_x(dw) : dw, th = scaled_copies ? scale_y(dh) : dh;
 
+            // The glow (a quarter and an eighth of the screen) spreads by seven reads on a ring of 1.5 GC texels. In a
+            // sharper picture they lie apart and show as seven outlines around what is bright: these are half as sharp.
+            if (ps3_opt_glow && scaled_copies && !depth && ((dw == 152 && dh == 112) || (dw == 76 && dh == 56)) && tw >= dw * 2) {
+                tw /= 2;
+                th /= 2;
+            }
             tw = tw < 1 ? 1 : tw;
             th = th < 1 ? 1 : th;
             ps3_diag.gp_site = "EFB copy: find texture";

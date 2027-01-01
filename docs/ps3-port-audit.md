@@ -683,6 +683,14 @@ In RPCS3, warping to Hyrule Field again and again now keeps the same amount.
 (`ps3/warp_layers.hpp`, read from the disc): room 0 of Hyrule Field has 0, 5, 6
 and 8, and any other number loads the same empty field.
 
+**The glow had an outline at 1080p.** The game spreads what is bright with seven
+reads on a ring of fixed size. At 448 lines the reads lie 1.5 texels apart from
+the middle and melt together; in copies scaled for 1080p they were separate
+images, seen as a halo with an edge around Link. The glow's pictures are now half
+as sharp (240x135 and 120x68), and the second pass reads a ring twice as wide and
+counts for more, so the glow fades out. It fills fewer pixels than before.
+`opt glow 0` brings the old one back. Time on the PS3 not measured yet.
+
 Next: the last 0.3 ms at the pond, the leaves (4.3 ms), the final pass (2 ms) and the minimap (0.7
 to 0.9 ms).
 
