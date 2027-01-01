@@ -459,15 +459,12 @@ frame or two later (`pace_measure`, `load_step`). Two pictures have to fit in
 
 * Over 14.6 ms a picture, or on the way there by the rise over the last
   frame, four samples become two at once.
-* Over 14 ms, leaves and heat haze far away shrink more and more
-  (`load_thin`): all of it in 6 s, or 1.5 s over 15.8 ms. Under 13 ms they
-  grow back in 15 s.
 * If a picture still takes over 14.6 ms with two samples, the effects are cut
-  back (`load_cuts`): level 1 less anisotropy, 2 (over 15.4 ms) no blur behind
-  a target. The next level follows after 0.8 s, or two frames over 15.8 ms.
+  back (`load_cuts`): level 1 less anisotropy, 2 (over 15.4 ms) also half of the
+  heat-haze sprites and no blur behind a target. The next level follows after 0.8 s, or two frames over 15.8 ms.
 * Everything returns, the effects first, after 2 s in which the picture takes
   less than 13 to 13.6 ms. The wait doubles each time it does not last. How much more
-four samples take is measured at the changes themselves.
+  four samples take is measured at the changes themselves.
 * The number of samples is part of a recorded frame, so it changes with a new
   recording. The tiles and ZCull change when that recording goes to the RSX,
   which is nearly idle by then.
@@ -631,24 +628,12 @@ In front of the twilight wall both copies have a use: the shimmer sprites read
 the first, the glow the second. RPCS3 shows the water right after turning from
 the pond and back; the gain is not yet timed on the PS3.
 
-**Leaves and haze by distance** (`thin_limit`, `opt thin 0` to `4`; -1 is by
-load). The first version dropped leaves whole, from about 12 m on. On the PS3 the
-level's solid stage on the forest path went from 7.5 to between 2.9 and 4.4 ms (with the
-cheaper filtering of leaves in it), but leaves jumped into view as Link came near.
-Now each leaf shrinks towards its middle and grows back: cut-outs cannot fade. It has
-a limit of its own, by its size and true distance, so turning the camera changes
-nothing. At full strength a leaf of 2 m starts to shrink at 28 m at the
-earliest and takes at least 2.6 s to grow at a run; half of them never shrink.
-
-`leaf_keep` stores each leaf's middle and limit when the list is converted.
-The culling SPU writes the vertices' places for the picture to the vertex ring
-(0.6 MB a frame on the forest path) and leaves out leaves under 4% of their
-size. Only the level's two-sided cut-out lists of 1,000 triangles or more, in
-strips of less than four on average, count as foliage: no fence, ladder or
-character. Haze sprites shrink the same way, and 1 of 4 stays. The level 2 of
-before never reached the shimmer sprites, which are not drawn in batches.
-On the forest path full strength leaves 18,400 of 21,700 triangles (13,700 before). Its
-time on the PS3 is not measured yet.
+**Tried and removed: leaves and haze by distance.** Dropping far leaves and haze
+sprites under load took the forest path's solid stage from 7.5 to between 2.9 and
+4.4 ms on the PS3 (the cheaper filtering of leaves is in that too), but leaves jumped
+into view. Shrinking them instead looked right and left out only 15% of the
+triangles, not 37%. Water also went wrong on the PS3 with it; the cause was not
+found. Commits e35ad35 and ee7ce2c have both versions.
 
 **Four samples never ran on the PS3.** The two 40 MiB buffers fit, but the 40 MiB
 kept for textures then do not, by at least 0.9 MiB ("no local memory for

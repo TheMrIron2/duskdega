@@ -1,5 +1,5 @@
 diff --git a/CMakeLists.txt b/CMakeLists.txt
-index 79ad791..b7b795a 100644
+index 79ad791eba..b7b795af63 100644
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
 @@ -1,5 +1,23 @@
@@ -39,7 +39,7 @@ diff --git a/extern/borealis b/extern/borealis
 -Subproject commit 4ac5e7052a8c49a122f8d57f626b5c75c5ca6968
 +Subproject commit 4ac5e7052a8c49a122f8d57f626b5c75c5ca6968-dirty
 diff --git a/files.cmake b/files.cmake
-index 18b44da..7450da7 100644
+index 18b44daa59..7450da7a3b 100644
 --- a/files.cmake
 +++ b/files.cmake
 @@ -1563,6 +1563,7 @@ set(DUSK_FILES
@@ -51,7 +51,7 @@ index 18b44da..7450da7 100644
          src/dusk/texture_replacements.hpp
          src/dusk/touch_camera.cpp
 diff --git a/include/SSystem/SComponent/c_cc_d.h b/include/SSystem/SComponent/c_cc_d.h
-index 7a8400a..6e7fc98 100644
+index 7a8400a55a..6e7fc98f24 100644
 --- a/include/SSystem/SComponent/c_cc_d.h
 +++ b/include/SSystem/SComponent/c_cc_d.h
 @@ -93,6 +93,11 @@ public:
@@ -67,7 +67,7 @@ index 7a8400a..6e7fc98 100644
  
  STATIC_ASSERT(0x10 == sizeof(cCcD_DivideInfo));
 diff --git a/include/SSystem/SComponent/c_cc_s.h b/include/SSystem/SComponent/c_cc_s.h
-index 5257812..a3b1382 100644
+index 525781279b..a3b1382786 100644
 --- a/include/SSystem/SComponent/c_cc_s.h
 +++ b/include/SSystem/SComponent/c_cc_s.h
 @@ -41,6 +41,9 @@ public:
@@ -81,7 +81,7 @@ index 5257812..a3b1382 100644
      void SetAtTgCommonHitInf(cCcD_Obj*, cCcD_Obj*, cXyz*);
      void SetCoCommonHitInf(cCcD_Obj*, cXyz*, cCcD_Obj*, cXyz*, f32);
 diff --git a/include/d/d_bg_w.h b/include/d/d_bg_w.h
-index c9692a7..a618425 100644
+index c9692a7c61..a618425566 100644
 --- a/include/d/d_bg_w.h
 +++ b/include/d/d_bg_w.h
 @@ -178,6 +178,9 @@ public:
@@ -95,7 +95,7 @@ index c9692a7..a618425 100644
      virtual void CaptPoly(dBgS_CaptPoly&) = 0;
      virtual bool WallCorrect(dBgS_Acch*) = 0;
 diff --git a/include/d/d_bg_w_base.h b/include/d/d_bg_w_base.h
-index f30604d..e162a4c 100644
+index f30604d2d3..e162a4cdf2 100644
 --- a/include/d/d_bg_w_base.h
 +++ b/include/d/d_bg_w_base.h
 @@ -61,6 +61,10 @@ public:
@@ -110,7 +110,7 @@ index f30604d..e162a4c 100644
      virtual void CaptPoly(dBgS_CaptPoly&) = 0;
      virtual bool WallCorrect(dBgS_Acch*) = 0;
 diff --git a/include/d/d_event_lib.h b/include/d/d_event_lib.h
-index b0ee88a..75979d2 100644
+index b0ee88a6f3..75979d253d 100644
 --- a/include/d/d_event_lib.h
 +++ b/include/d/d_event_lib.h
 @@ -46,7 +46,7 @@ public:
@@ -123,7 +123,7 @@ index b0ee88a..75979d2 100644
  
  #endif /* D_EVENT_D_EVENT_LIB_H */
 diff --git a/include/d/d_map_path.h b/include/d/d_map_path.h
-index 885c7ad..1412df4 100644
+index 885c7ade87..1412df41c5 100644
 --- a/include/d/d_map_path.h
 +++ b/include/d/d_map_path.h
 @@ -167,6 +167,11 @@ public:
@@ -139,7 +139,7 @@ index 885c7ad..1412df4 100644
  
  class dDrawPathWithNormalPattern_c : public dDrawPath_c {
 diff --git a/include/global.h b/include/global.h
-index c559435..ba81587 100644
+index c559435fa5..ba81587a4e 100644
 --- a/include/global.h
 +++ b/include/global.h
 @@ -269,6 +269,7 @@ using std::isnan;
@@ -151,7 +151,7 @@ index c559435..ba81587 100644
  #define DUSK_ITEM_CHECK(name, item_no, giver)                                                      \
      (item_no) = ::dusk::mods::item_check_commit(name, (item_no), giver).itemNo
 diff --git a/include/helpers/endian.h b/include/helpers/endian.h
-index b9727ce..5a24585 100644
+index b9727ce4c7..5a2458513e 100644
 --- a/include/helpers/endian.h
 +++ b/include/helpers/endian.h
 @@ -6,7 +6,9 @@
@@ -218,7 +218,7 @@ index b9727ce..5a24585 100644
      }
      return (s64)BSWAP64((u64)val);
 diff --git a/include/helpers/gx_helper.h b/include/helpers/gx_helper.h
-index 32cf340..e9b9424 100644
+index 32cf340ed5..e9b9424081 100644
 --- a/include/helpers/gx_helper.h
 +++ b/include/helpers/gx_helper.h
 @@ -20,6 +20,20 @@
@@ -243,7 +243,7 @@ index 32cf340..e9b9424 100644
  #define GX_DEBUG_GROUP(name, ...) name(__VA_ARGS__)
  #endif
 diff --git a/include/m_Do/m_Do_mtx.h b/include/m_Do/m_Do_mtx.h
-index fdf5b66..a1854e8 100644
+index fdf5b66fed..a1854e8230 100644
 --- a/include/m_Do/m_Do_mtx.h
 +++ b/include/m_Do/m_Do_mtx.h
 @@ -268,7 +268,7 @@ public:
@@ -326,7 +326,7 @@ index ffc7568846..7060d4b96c 100644
  
  #endif /* J2DSCREEN_H */
 diff --git a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h
-index 4ba3cc8..68bcb10 100644
+index 4ba3cc8023..68bcb10fe7 100644
 --- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h
 +++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h
 @@ -97,6 +97,13 @@ public:
@@ -344,7 +344,7 @@ index 4ba3cc8..68bcb10 100644
      /* 0x04 */ u16 mUseMtxIndex;
  };
 diff --git a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h
-index 2b7ad8a..40b7bd5 100644
+index 2b7ad8ad35..40b7bd5e32 100644
 --- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h
 +++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h
 @@ -100,6 +100,8 @@ public:
@@ -357,7 +357,7 @@ index 2b7ad8a..40b7bd5 100644
      /* 0x8 */ u16 mUseMtxNum;
      /* 0xC */ BE(u16)* mUseMtxIndexTable;
 diff --git a/libs/JSystem/include/JSystem/J3DGraphBase/J3DSys.h b/libs/JSystem/include/JSystem/J3DGraphBase/J3DSys.h
-index a4750e5..4a44a6b 100644
+index a4750e5d29..4a44a6bb04 100644
 --- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DSys.h
 +++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DSys.h
 @@ -79,6 +79,9 @@ struct J3DSys {
@@ -371,7 +371,7 @@ index a4750e5..4a44a6b 100644
      void reinitLighting();
      void reinitTransform();
 diff --git a/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h b/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h
-index 9ea3fb4..3bd4ab6 100644
+index 9ea3fb4eb6..3bd4ab6e76 100644
 --- a/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h
 +++ b/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h
 @@ -52,6 +52,9 @@ private:
@@ -385,7 +385,7 @@ index 9ea3fb4..3bd4ab6 100644
      static s32 readFromAram(void);
      static s32 writeToAram(JKRAramStreamCommand*);
 diff --git a/libs/JSystem/src/J2DGraph/J2DMaterial.cpp b/libs/JSystem/src/J2DGraph/J2DMaterial.cpp
-index dd67ba2..8983b07 100644
+index dd67ba2dc1..8983b07b5e 100644
 --- a/libs/JSystem/src/J2DGraph/J2DMaterial.cpp
 +++ b/libs/JSystem/src/J2DGraph/J2DMaterial.cpp
 @@ -1,3 +1,4 @@
@@ -575,7 +575,7 @@ index 774b3d31af..35b2f66912 100644
          if ((int)(field_0x109 & 1 << i) != 0) {
              JKR_DELETE(mTexture[i]);
 diff --git a/libs/JSystem/src/J2DGraph/J2DPictureEx.cpp b/libs/JSystem/src/J2DGraph/J2DPictureEx.cpp
-index ba69048..18614d3 100644
+index ba69048a4b..18614d3e90 100644
 --- a/libs/JSystem/src/J2DGraph/J2DPictureEx.cpp
 +++ b/libs/JSystem/src/J2DGraph/J2DPictureEx.cpp
 @@ -7,6 +7,7 @@
@@ -711,7 +711,7 @@ index 603ab512f7..4c088ad3a0 100644
  }
  
 diff --git a/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp b/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp
-index 3ad9093..217783f 100644
+index 3ad9093ff8..217783fe3d 100644
 --- a/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp
 +++ b/libs/JSystem/src/J3DGraphAnimator/J3DAnimation.cpp
 @@ -8,6 +8,14 @@
@@ -805,7 +805,7 @@ index 3ad9093..217783f 100644
          return pData[1];
      }
 diff --git a/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp b/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
-index 7f7c999..9a2008e 100644
+index 7f7c999832..9a2008efa3 100644
 --- a/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
 +++ b/libs/JSystem/src/J3DGraphAnimator/J3DModel.cpp
 @@ -1,3 +1,4 @@
@@ -938,7 +938,7 @@ index 7f7c999..9a2008e 100644
      mMtxBuffer->swapNrmMtx();
  
 diff --git a/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp b/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
-index a2c0a7f..cf759d0 100644
+index a2c0a7f2d6..cf759d06d8 100644
 --- a/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
 +++ b/libs/JSystem/src/J3DGraphAnimator/J3DMtxBuffer.cpp
 @@ -243,6 +243,13 @@ s32 J3DMtxBuffer::createBumpMtxArray(J3DModelData* i_modelData, u32 mtxNum) {
@@ -1000,7 +1000,7 @@ index a2c0a7f..cf759d0 100644
          asm {
              psq_st var_f10, 0x8(weightAnmMtx), 0, 0 /* qr0 */
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DDrawBuffer.cpp b/libs/JSystem/src/J3DGraphBase/J3DDrawBuffer.cpp
-index 2d175ff..99aac32 100644
+index 2d175ff871..99aac326b4 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DDrawBuffer.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DDrawBuffer.cpp
 @@ -220,11 +220,21 @@ DUSK_GAME_DATA J3DDrawBuffer::drawFunc J3DDrawBuffer::drawFuncTable[2] = {
@@ -1135,7 +1135,7 @@ index 1bfb22e73e..bd39cc29be 100644
          J3DGDSetTexTlut(GXTexMapID(param_0), (param_0 << 13) + 0xf0000, GXTlutFmt(resTIMG->colorFormat));
      }
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
-index fb82b82..e95d5b3 100644
+index fb82b8244d..e95d5b3ae7 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
 @@ -397,9 +397,19 @@ void J3DShapePacket::draw() {
@@ -1159,7 +1159,7 @@ index fb82b82..e95d5b3 100644
  
          if (mpTexMtxObj != NULL) {
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DShape.cpp b/libs/JSystem/src/J3DGraphBase/J3DShape.cpp
-index 07ed23e..35200b9 100644
+index 07ed23ed4a..35200b99bf 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DShape.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DShape.cpp
 @@ -135,9 +135,18 @@ void J3DLoadCPCmd(u8 addr, u32 val) {
@@ -1228,7 +1228,7 @@ index 07ed23e..35200b9 100644
              if (mShapeMtx[i] != NULL)
                  mShapeMtx[i]->load();
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DShapeDraw.cpp b/libs/JSystem/src/J3DGraphBase/J3DShapeDraw.cpp
-index e9abdc8..2684e6c 100644
+index e9abdc85f1..2684e6c2b4 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DShapeDraw.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DShapeDraw.cpp
 @@ -163,11 +163,18 @@ J3DShapeDraw::J3DShapeDraw(const u8* displayList, u32 displayListSize) {
@@ -1251,7 +1251,7 @@ index e9abdc8..2684e6c 100644
  #endif
  
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp b/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp
-index ae9021f..0195e86 100644
+index ae9021f76c..0195e86740 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DShapeMtx.cpp
 @@ -11,6 +11,14 @@
@@ -1424,7 +1424,7 @@ index ae9021f..0195e86 100644
      J3DFrameInterpConcat(*j3dSys.getShapePacket()->getBaseMtxPtr(), j3dSys.getModelDrawMtx(drw), m);
      J3DDifferedTexMtx::load(m);
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DSys.cpp b/libs/JSystem/src/J3DGraphBase/J3DSys.cpp
-index 0f5beb9..b724c1c 100644
+index 0f5beb9db5..b724c1cbeb 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DSys.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DSys.cpp
 @@ -233,8 +233,19 @@ void J3DSys::drawInit() {
@@ -1448,7 +1448,7 @@ index 0f5beb9..b724c1c 100644
      reinitLighting();
      reinitTransform();
 diff --git a/libs/JSystem/src/JAudio2/JASAiCtrl.cpp b/libs/JSystem/src/JAudio2/JASAiCtrl.cpp
-index dc0289c..7c00cbb 100644
+index dc0289ce0f..7c00cbbf07 100644
 --- a/libs/JSystem/src/JAudio2/JASAiCtrl.cpp
 +++ b/libs/JSystem/src/JAudio2/JASAiCtrl.cpp
 @@ -152,8 +152,19 @@ void JASDriver::updateDac() {
@@ -1541,7 +1541,7 @@ index 74026d94ff..6e72e428b3 100644
          _this->mCallback(CB_START, _this, _this->mCallbackData);
          _this->mCallback = NULL;
 diff --git a/libs/JSystem/src/JAudio2/JASDSPInterface.cpp b/libs/JSystem/src/JAudio2/JASDSPInterface.cpp
-index 14f8151..56ad261 100644
+index 14f8151e70..56ad2614fb 100644
 --- a/libs/JSystem/src/JAudio2/JASDSPInterface.cpp
 +++ b/libs/JSystem/src/JAudio2/JASDSPInterface.cpp
 @@ -670,7 +670,9 @@ void JASDsp::TChannel::setPauseFlag(u8 param_0) {
@@ -1555,7 +1555,7 @@ index 14f8151..56ad261 100644
  
  void JASDsp::TChannel::initFilter() {
 diff --git a/libs/JSystem/src/JFramework/JFWDisplay.cpp b/libs/JSystem/src/JFramework/JFWDisplay.cpp
-index 9396592..c8b60ab 100644
+index 939659205e..c8b60aba49 100644
 --- a/libs/JSystem/src/JFramework/JFWDisplay.cpp
 +++ b/libs/JSystem/src/JFramework/JFWDisplay.cpp
 @@ -27,6 +27,13 @@
@@ -1686,7 +1686,7 @@ index 9396592..c8b60ab 100644
      s32 status = OSDisableInterrupts();
      alarm.createAlarm();
 diff --git a/libs/JSystem/src/JKernel/JKRAram.cpp b/libs/JSystem/src/JKernel/JKRAram.cpp
-index 9882976..bf18dd6 100644
+index 98829765bc..bf18dd6f44 100644
 --- a/libs/JSystem/src/JKernel/JKRAram.cpp
 +++ b/libs/JSystem/src/JKernel/JKRAram.cpp
 @@ -1,4 +1,5 @@
@@ -1759,7 +1759,7 @@ index 9882976..bf18dd6 100644
      s32 validBitCount = 0;
      s32 currCodeByte = 0;
 diff --git a/libs/JSystem/src/JKernel/JKRAramArchive.cpp b/libs/JSystem/src/JKernel/JKRAramArchive.cpp
-index fcb5427..815a8b1 100644
+index fcb54271e4..815a8b1808 100644
 --- a/libs/JSystem/src/JKernel/JKRAramArchive.cpp
 +++ b/libs/JSystem/src/JKernel/JKRAramArchive.cpp
 @@ -1,4 +1,5 @@
@@ -1801,7 +1801,7 @@ index fcb5427..815a8b1 100644
  
      u8* buffer;
 diff --git a/libs/JSystem/src/JKernel/JKRAramPiece.cpp b/libs/JSystem/src/JKernel/JKRAramPiece.cpp
-index bfbabfd..7a3e9a5 100644
+index bfbabfd478..7a3e9a5a48 100644
 --- a/libs/JSystem/src/JKernel/JKRAramPiece.cpp
 +++ b/libs/JSystem/src/JKernel/JKRAramPiece.cpp
 @@ -44,6 +44,17 @@ JKRAMCommand* JKRAramPiece::orderAsync(int direction, uintptr_t source, uintptr_
@@ -1843,7 +1843,7 @@ index bfbabfd..7a3e9a5 100644
  
      JKRAMCommand* command =
 diff --git a/libs/JSystem/src/JKernel/JKRAramStream.cpp b/libs/JSystem/src/JKernel/JKRAramStream.cpp
-index 548a044..0d0d905 100644
+index 548a044571..0d0d905bcb 100644
 --- a/libs/JSystem/src/JKernel/JKRAramStream.cpp
 +++ b/libs/JSystem/src/JKernel/JKRAramStream.cpp
 @@ -33,13 +33,28 @@ DUSK_GAME_DATA void* JKRAramStream::sMessageBuffer[4] = {
@@ -1888,7 +1888,7 @@ index 548a044..0d0d905 100644
          switch (command->mType) {
          case JKRAramStreamCommand::READ:
 diff --git a/libs/JSystem/src/JKernel/JKRDecomp.cpp b/libs/JSystem/src/JKernel/JKRDecomp.cpp
-index 2f8b9a6..dc9a9f5 100644
+index 2f8b9a68d7..dc9a9f5769 100644
 --- a/libs/JSystem/src/JKernel/JKRDecomp.cpp
 +++ b/libs/JSystem/src/JKernel/JKRDecomp.cpp
 @@ -23,8 +23,15 @@ JKRDecomp* JKRDecomp::create(s32 priority) {
@@ -1927,7 +1927,7 @@ index 2f8b9a6..dc9a9f5 100644
          OSMessage message;
          OSReceiveMessage(&sMessageQueue, &message, OS_MESSAGE_BLOCK);
 diff --git a/libs/JSystem/src/JKernel/JKRHeap.cpp b/libs/JSystem/src/JKernel/JKRHeap.cpp
-index 3c329e0..20f837c 100644
+index 3c329e0a43..20f837ce57 100644
 --- a/libs/JSystem/src/JKernel/JKRHeap.cpp
 +++ b/libs/JSystem/src/JKernel/JKRHeap.cpp
 @@ -207,6 +207,10 @@ void JKRHeap::destroy() {
@@ -1942,7 +1942,7 @@ index 3c329e0..20f837c 100644
      JUT_ASSERT(0, heap != 0);
  }
 diff --git a/libs/JSystem/src/JParticle/JPABaseShape.cpp b/libs/JSystem/src/JParticle/JPABaseShape.cpp
-index fff0a6e..f633851 100644
+index fff0a6e5bc..f633851dea 100644
 --- a/libs/JSystem/src/JParticle/JPABaseShape.cpp
 +++ b/libs/JSystem/src/JParticle/JPABaseShape.cpp
 @@ -508,8 +508,77 @@ static projectionFunc p_prj[3] = {
@@ -2074,7 +2074,7 @@ index fff0a6e..f633851 100644
  
  void JPADrawRotation(JPAEmitterWorkData* param_0, JPABaseParticle* param_1 JPA_DRAW_CTX_PARAM) {
 diff --git a/libs/JSystem/src/JParticle/JPAEmitter.cpp b/libs/JSystem/src/JParticle/JPAEmitter.cpp
-index e033c9b..fdc7f20 100644
+index e033c9bc7e..fdc7f20ada 100644
 --- a/libs/JSystem/src/JParticle/JPAEmitter.cpp
 +++ b/libs/JSystem/src/JParticle/JPAEmitter.cpp
 @@ -82,7 +82,14 @@ JPABaseParticle* JPABaseEmitter::createChild(JPABaseParticle* parent) {
@@ -2093,7 +2093,7 @@ index e033c9b..fdc7f20 100644
          mpPtclPool->push_front(mAlivePtclBase.pop_back());
      while (mAlivePtclChld.getNum())
 diff --git a/libs/JSystem/src/JParticle/JPAEmitterManager.cpp b/libs/JSystem/src/JParticle/JPAEmitterManager.cpp
-index 0dcaa3b..eb2e48e 100644
+index 0dcaa3b8b5..eb2e48e430 100644
 --- a/libs/JSystem/src/JParticle/JPAEmitterManager.cpp
 +++ b/libs/JSystem/src/JParticle/JPAEmitterManager.cpp
 @@ -74,7 +74,14 @@ JPABaseEmitter* JPAEmitterManager::createSimpleEmitterID(JGeometry::TVec3<f32> c
@@ -2112,7 +2112,7 @@ index 0dcaa3b..eb2e48e 100644
      JSULink<JPABaseEmitter>* pNext = NULL;
      for (JSULink<JPABaseEmitter>* pLink = pEmtrUseList[group_id].getFirst();
 diff --git a/libs/JSystem/src/JParticle/JPAResource.cpp b/libs/JSystem/src/JParticle/JPAResource.cpp
-index aaddb1ae5f..eca0cac893 100644
+index aaddb1ae5f..88dfda0a87 100644
 --- a/libs/JSystem/src/JParticle/JPAResource.cpp
 +++ b/libs/JSystem/src/JParticle/JPAResource.cpp
 @@ -16,9 +16,17 @@
@@ -2152,7 +2152,7 @@ index aaddb1ae5f..eca0cac893 100644
              // JPASetPointSize, JPASetLineWidth
              return;
          }
-@@ -1001,6 +1010,234 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
+@@ -1001,6 +1010,212 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
      }
  }
  
@@ -2163,34 +2163,12 @@ index aaddb1ae5f..eca0cac893 100644
 +extern "C" const void* GXPs3FifoAt(u32 mark);
 +extern "C" unsigned ps3_frame_serial;
 +extern "C" volatile int ps3_opt_ptclspu;
-+extern "C" volatile float ps3_load_haze; // rsx_backend.c
++extern "C" volatile int ps3_load_level; // rsx_backend.c
 +
-+// While the RSX is behind, sprites that bend the picture shrink from this distance on, and then go (haze_size).
-+static float haze_thin(const JPAResource* res) {
-+    return res->getEts() != nullptr && res->getEts()->isUseIndirect() ? ps3_load_haze : 0.0f;
++// While the RSX is behind, half of the sprites that bend the picture are left out: the same ones in every frame.
++static bool haze_thin(const JPAResource* res) {
++    return ps3_load_level >= 2 && res->getEts() != nullptr && res->getEts()->isUseIndirect();
 +}
-+
-+// 0: the sprite is not drawn.
-+static float haze_scale(const JPAEmitterWorkData* work, const JPANode<JPABaseParticle>* node, float thin) {
-+    const auto& cam = work->mPosCamMtx[2];
-+    const auto& at = node->mData.mPosition;
-+    return thin == 0.0f ? 1.0f : haze_size(static_cast<u32>(reinterpret_cast<uintptr_t>(node) / sizeof(*node)),
-+                                           -(cam[0] * at.x + cam[1] * at.y + cam[2] * at.z + cam[3]), thin);
-+}
-+
-+// A sprite's size while it is drawn.
-+struct HazeScale {
-+    JPABaseParticle* const ptcl;
-+    const f32 x, y;
-+    HazeScale(JPABaseParticle* p, float s) : ptcl(p), x(p->mParticleScaleX), y(p->mParticleScaleY) {
-+        p->mParticleScaleX = x * s;
-+        p->mParticleScaleY = y * s;
-+    }
-+    ~HazeScale() {
-+        ptcl->mParticleScaleX = x;
-+        ptcl->mParticleScaleY = y;
-+    }
-+};
 +volatile int ps3_opt_ptclspu = 1; // lab: 0 on the main thread, 2 both, compared
 +
 +static_assert(sizeof(PtclJob) == 512);
@@ -2387,7 +2365,7 @@ index aaddb1ae5f..eca0cac893 100644
  static bool draw_particle_batch(JPAEmitterWorkData* work) {
      ZoneScoped;
  
-@@ -1039,6 +1276,59 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
+@@ -1039,6 +1254,57 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
      JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
                                                  work->mpEmtr->mAlivePtclBase.getFirst();
  
@@ -2397,7 +2375,7 @@ index aaddb1ae5f..eca0cac893 100644
 +    if (asIs) {
 +        PtclJob* job = nullptr;
 +        u32 mark = 0;
-+        const float thin = haze_thin(res);
++        const bool thin = haze_thin(res);
 +        if (ps3_opt_ptclspu && node != work->mpEmtr->mAlivePtclBase.getEnd()) {
 +            job = spu_particles(work, useClr0, useClr1, info.hasPtclTexMtx);
 +            const u32 seq = job != nullptr ? spu_submit(job) : 0;
@@ -2420,12 +2398,10 @@ index aaddb1ae5f..eca0cac893 100644
 +            __builtin_prefetch(following != nullptr ? following->getObject() : nullptr);
 +            work->mpCurNode = node;
 +            ctx.age = particle->mAge;
-+            const float size = haze_scale(work, node, thin);
-+            if (size == 0.0f) {
++            if (thin && (reinterpret_cast<uintptr_t>(node) / sizeof(*node) & 1)) {
 +                node = following;
 +                continue;
 +            }
-+            const HazeScale scaled(particle, size);
 +            for (int i = res->mpDrawParticleFuncListNum - 1; i >= 0; i--) {
 +                (*res->mpDrawParticleFuncList[i])(work, particle, &ctx);
 +            }
@@ -2447,54 +2423,8 @@ index aaddb1ae5f..eca0cac893 100644
      GXBegin(GX_QUADS, GX_VTXFMT1, GX_AUTO);
      while (node != work->mpEmtr->mAlivePtclBase.getEnd()) {
          work->mpCurNode = node;
-@@ -1101,14 +1391,26 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
- 
-     ParticleDrawCtx ctx{}; // immediate mode
- #endif
-+#if DUSK_PLATFORM_PS3
-+    const float thin = haze_thin(this);
-+#endif
- 
-     if (pBsp->isDrawFwdAhead()) {
-         JPANode<JPABaseParticle>* node = work->mpEmtr->mAlivePtclBase.getLast();
-         for (; node != work->mpEmtr->mAlivePtclBase.getEnd(); node = node->getPrev()) {
-             work->mpCurNode = node;
-+#if DUSK_PLATFORM_PS3
-+            const float size = haze_scale(work, node, thin);
-+            if (size == 0.0f) {
-+                continue;
-+            }
-+#endif
- #if TARGET_PC
-             JPABaseParticle scratch;
-             JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
-+#if DUSK_PLATFORM_PS3
-+            const HazeScale scaled(particle, size);
-+#endif
- #endif
-             if (mpDrawParticleFuncList != NULL) {
-                 for (int i = mpDrawParticleFuncListNum - 1; i >= 0; i--) {
-@@ -1120,9 +1422,18 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
-         JPANode<JPABaseParticle>* node = work->mpEmtr->mAlivePtclBase.getFirst();
-         for (; node != work->mpEmtr->mAlivePtclBase.getEnd(); node = node->getNext()) {
-             work->mpCurNode = node;
-+#if DUSK_PLATFORM_PS3
-+            const float size = haze_scale(work, node, thin);
-+            if (size == 0.0f) {
-+                continue;
-+            }
-+#endif
- #if TARGET_PC
-             JPABaseParticle scratch;
-             JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
-+#if DUSK_PLATFORM_PS3
-+            const HazeScale scaled(particle, size);
-+#endif
- #endif
-             if (mpDrawParticleFuncList != NULL) {
-                 for (int i = mpDrawParticleFuncListNum - 1; i >= 0; i--) {
 diff --git a/libs/JSystem/src/JUtility/JUTException.cpp b/libs/JSystem/src/JUtility/JUTException.cpp
-index 9e00bce..addd5c9 100644
+index 9e00bce739..addd5c9f14 100644
 --- a/libs/JSystem/src/JUtility/JUTException.cpp
 +++ b/libs/JSystem/src/JUtility/JUTException.cpp
 @@ -177,7 +177,10 @@ void JUTException::errorHandler(OSError error, OSContext* context, u32 param_3,
@@ -2518,7 +2448,7 @@ index 9e00bce..addd5c9 100644
  
  void JUTException::panic_f(char const* file, int line, char const* format, ...) {
 diff --git a/libs/JSystem/src/JUtility/JUTFader.cpp b/libs/JSystem/src/JUtility/JUTFader.cpp
-index cf9a9e2..6ea0ee1 100644
+index cf9a9e2364..6ea0ee1544 100644
 --- a/libs/JSystem/src/JUtility/JUTFader.cpp
 +++ b/libs/JSystem/src/JUtility/JUTFader.cpp
 @@ -91,7 +91,15 @@ void JUTFader::draw() {
@@ -2538,7 +2468,7 @@ index cf9a9e2..6ea0ee1 100644
  }
  
 diff --git a/libs/JSystem/src/JUtility/JUTResFont.cpp b/libs/JSystem/src/JUtility/JUTResFont.cpp
-index 3f31961..b621965 100644
+index 3f31961d1f..b62196560f 100644
 --- a/libs/JSystem/src/JUtility/JUTResFont.cpp
 +++ b/libs/JSystem/src/JUtility/JUTResFont.cpp
 @@ -122,7 +122,13 @@ bool JUTResFont::protected_initiate(const ResFONT* pFont, JKRHeap* pHeap) {
@@ -2565,7 +2495,7 @@ index 3f31961..b621965 100644
  
          if (!context || !context->isTextureLoaded) {
 diff --git a/sdk/include/mods/api.h b/sdk/include/mods/api.h
-index 3015130..6e19d12 100644
+index 3015130ae3..6e19d1262d 100644
 --- a/sdk/include/mods/api.h
 +++ b/sdk/include/mods/api.h
 @@ -214,7 +214,7 @@ typedef struct MOD_META_ALIGN ModMetaHookFn {
@@ -2587,7 +2517,7 @@ index 3015130..6e19d12 100644
  /*
   * Hook on a function by symbol name, for targets that cannot be named in C++ (file-local statics,
 diff --git a/src/SSystem/SComponent/c_cc_s.cpp b/src/SSystem/SComponent/c_cc_s.cpp
-index 73b6993..ad39cda 100644
+index 73b6993255..ad39cdafc0 100644
 --- a/src/SSystem/SComponent/c_cc_s.cpp
 +++ b/src/SSystem/SComponent/c_cc_s.cpp
 @@ -6,6 +6,8 @@
@@ -2782,7 +2712,7 @@ index 73b6993..ad39cda 100644
      aab.ClearForMinMax();
      for (cCcD_Obj** pset_obj = mpObj; pset_obj < mpObj + mObjCount; ++pset_obj) {
 diff --git a/src/d/actor/d_a_alink.cpp b/src/d/actor/d_a_alink.cpp
-index ef4fdca..d50b513 100644
+index ef4fdca240..d50b513dec 100644
 --- a/src/d/actor/d_a_alink.cpp
 +++ b/src/d/actor/d_a_alink.cpp
 @@ -4695,7 +4695,36 @@ static void dummy(fopAc_ac_c* i_this) {
@@ -2976,7 +2906,7 @@ index ef4fdca..d50b513 100644
      #endif
  
 diff --git a/src/d/actor/d_a_e_rd.cpp b/src/d/actor/d_a_e_rd.cpp
-index 495dadc..237dfba 100644
+index 495dadc66c..237dfba356 100644
 --- a/src/d/actor/d_a_e_rd.cpp
 +++ b/src/d/actor/d_a_e_rd.cpp
 @@ -3,6 +3,7 @@
@@ -2996,7 +2926,7 @@ index 495dadc..237dfba 100644
      J3DModel* model;
      J3DMaterial* matNode_p;
 diff --git a/src/d/actor/d_a_kytag03.cpp b/src/d/actor/d_a_kytag03.cpp
-index 1437b1c..e4b1aa2 100644
+index 1437b1ca4c..e4b1aa29e4 100644
 --- a/src/d/actor/d_a_kytag03.cpp
 +++ b/src/d/actor/d_a_kytag03.cpp
 @@ -28,7 +28,7 @@ static void dEnvSe_getNearPathPos(cXyz* param_0, cXyz* param_1, dPath* i_path) {
@@ -3696,7 +3626,7 @@ index aabe220578..4503497d8c 100644
          return 1;
      }
 diff --git a/src/d/actor/d_a_npc_cd2.cpp b/src/d/actor/d_a_npc_cd2.cpp
-index c42f5f9..73beb75 100644
+index c42f5f947c..73beb75da0 100644
 --- a/src/d/actor/d_a_npc_cd2.cpp
 +++ b/src/d/actor/d_a_npc_cd2.cpp
 @@ -1025,7 +1025,7 @@ void PathTrace_c::setAvoidPoint() {
@@ -3709,7 +3639,7 @@ index c42f5f9..73beb75 100644
      s16 diff = (s16)obstacleAngle - cLib_targetAngleY(&selfPos, &copy);
  #else
 diff --git a/src/d/actor/d_a_npc_tk.cpp b/src/d/actor/d_a_npc_tk.cpp
-index 046386e..7160f8f 100644
+index 046386e6d6..7160f8f8d0 100644
 --- a/src/d/actor/d_a_npc_tk.cpp
 +++ b/src/d/actor/d_a_npc_tk.cpp
 @@ -2368,7 +2368,7 @@ void daNPC_TK_c::executeWolfPerch() {
@@ -3722,7 +3652,7 @@ index 046386e..7160f8f 100644
          s16 angleY = cLib_targetAngleY(&current.pos,
                                         &copy);
 diff --git a/src/d/actor/d_a_tag_guard.cpp b/src/d/actor/d_a_tag_guard.cpp
-index 0a6d0dd..dc62758 100644
+index 0a6d0ddcfd..dc62758288 100644
 --- a/src/d/actor/d_a_tag_guard.cpp
 +++ b/src/d/actor/d_a_tag_guard.cpp
 @@ -54,9 +54,9 @@ void daTagGuard_c::create_init() {
@@ -3738,7 +3668,7 @@ index 0a6d0dd..dc62758 100644
  #else
      current.angle.y = cLib_targetAngleY(&pnt1->m_position, &pnt2->m_position);
 diff --git a/src/d/actor/d_flower.inc b/src/d/actor/d_flower.inc
-index e42cc7d..ebfecad 100644
+index e42cc7ded0..ebfecadd02 100644
 --- a/src/d/actor/d_flower.inc
 +++ b/src/d/actor/d_flower.inc
 @@ -1,3 +1,7 @@
@@ -3844,7 +3774,7 @@ index e42cc7d..ebfecad 100644
      j3dSys.reinitGX();
  
 diff --git a/src/d/actor/d_grass.inc b/src/d/actor/d_grass.inc
-index fd91108..6be769f 100644
+index fd911083f4..6be769fff8 100644
 --- a/src/d/actor/d_grass.inc
 +++ b/src/d/actor/d_grass.inc
 @@ -7,6 +7,7 @@
@@ -4236,7 +4166,7 @@ index fd91108..6be769f 100644
      cXyz spB4;
      cXyz spA8;
 diff --git a/src/d/d_bg_s.cpp b/src/d/d_bg_s.cpp
-index e8643f8..24f8082 100644
+index e8643f83fe..24f8082141 100644
 --- a/src/d/d_bg_s.cpp
 +++ b/src/d/d_bg_s.cpp
 @@ -3,6 +3,7 @@
@@ -4654,7 +4584,7 @@ index e8643f8..24f8082 100644
              if (!psphchk->ChkSameActorPid(elm->m_actor_id)) {
                  dBgW_Base* pbgw = elm->m_bgw_base_ptr;
 diff --git a/src/d/d_bg_s_acch.cpp b/src/d/d_bg_s_acch.cpp
-index 7ff969f..f97c519 100644
+index 7ff969fde0..f97c5198b7 100644
 --- a/src/d/d_bg_s_acch.cpp
 +++ b/src/d/d_bg_s_acch.cpp
 @@ -13,6 +13,7 @@
@@ -4730,7 +4660,7 @@ index 7ff969f..f97c519 100644
              ClrWaterIn();
              m_wtr.SetHeight(-G_CM3D_F_INF);
 diff --git a/src/d/d_bg_w.cpp b/src/d/d_bg_w.cpp
-index 64a2df2..9b4306d 100644
+index 64a2df2afd..9b4306da56 100644
 --- a/src/d/d_bg_w.cpp
 +++ b/src/d/d_bg_w.cpp
 @@ -375,11 +375,18 @@ void cBgW::MakeNodeTreeGrpRp(int g) {
@@ -4789,7 +4719,7 @@ index 64a2df2..9b4306d 100644
      if (pm_base != NULL) {
          PSMTXCopy(m_mtx, m_inv_mtx);
 diff --git a/src/d/d_camera.cpp b/src/d/d_camera.cpp
-index b33a232..e9cb44b 100644
+index b33a232a78..e9cb44b8db 100644
 --- a/src/d/d_camera.cpp
 +++ b/src/d/d_camera.cpp
 @@ -7592,6 +7592,7 @@ bool dCamera_c::executeDebugFlyCam() {
@@ -4809,7 +4739,7 @@ index b33a232..e9cb44b 100644
      if (dusk::getSettings().game.enableMirrorMode) {
          stickX *= -1.0f;
 diff --git a/src/d/d_cc_s.cpp b/src/d/d_cc_s.cpp
-index 6a1d0c3..c10e16f 100644
+index 6a1d0c332c..c10e16fc51 100644
 --- a/src/d/d_cc_s.cpp
 +++ b/src/d/d_cc_s.cpp
 @@ -11,6 +11,7 @@
@@ -4982,7 +4912,7 @@ index d50c0500f3..45089b4a9e 100644
  #if DUSK_GFX_DEBUG_GROUPS
          const auto name = getTypeDrawName(dlst);
 diff --git a/src/d/d_envse.cpp b/src/d/d_envse.cpp
-index 6392048..c47837a 100644
+index 6392048bfb..c47837a49f 100644
 --- a/src/d/d_envse.cpp
 +++ b/src/d/d_envse.cpp
 @@ -93,7 +93,7 @@ int dEnvSe_c::execute_common(dStage_SoundInfo_c* i_soundInf, s8* param_1, u8 par
@@ -4995,7 +4925,7 @@ index 6392048..c47837a 100644
                      mDoAud_mEnvse_initStaticEnvSe(data_p->field_0x17, data_p->field_0x14,
                                                    data_p->field_0x19, data_p->field_0x1a,
 diff --git a/src/d/d_event_lib.cpp b/src/d/d_event_lib.cpp
-index a078569..0eb51c6 100644
+index a078569052..0eb51c6af3 100644
 --- a/src/d/d_event_lib.cpp
 +++ b/src/d/d_event_lib.cpp
 @@ -32,7 +32,7 @@ bool dEvLib_callback_c::setEvent(int mapToolId, int eventIdx, int param_2) {
@@ -5752,7 +5682,7 @@ index d682736690..ef78d8dbe1 100644
                          GXEnd();
                      }
 diff --git a/src/d/d_map.cpp b/src/d/d_map.cpp
-index 88cc1d1..0d27c24 100644
+index 88cc1d19ba..0d27c24906 100644
 --- a/src/d/d_map.cpp
 +++ b/src/d/d_map.cpp
 @@ -502,7 +502,11 @@ void renderingAmap_c::rendering(dDrawPath_c::room_class const* i_room) {
@@ -6239,7 +6169,7 @@ index 41d5108e32..f51ef59e49 100644
      for (int i = 0; i < data_num; i++) {
          if (i < data_num - 1) {
 diff --git a/src/d/d_map_path_dmap.cpp b/src/d/d_map_path_dmap.cpp
-index 020f818..8dc69a1 100644
+index 020f818cf1..8dc69a142d 100644
 --- a/src/d/d_map_path_dmap.cpp
 +++ b/src/d/d_map_path_dmap.cpp
 @@ -524,6 +524,9 @@ int dMpath_c::setPointer(dDrawPath_c::room_class* i_room, s8* param_1, s8* param
@@ -6280,7 +6210,7 @@ index 020f818..8dc69a1 100644
      mIsDraw = true;
  }
 diff --git a/src/d/d_menu_fmap_map.cpp b/src/d/d_menu_fmap_map.cpp
-index c1e96bc..df3009c 100644
+index c1e96bc56a..df3009c10c 100644
 --- a/src/d/d_menu_fmap_map.cpp
 +++ b/src/d/d_menu_fmap_map.cpp
 @@ -718,7 +718,7 @@ const GXColor* dMenu_FmapMap_c::getColor(int param_0) {
@@ -6293,7 +6223,7 @@ index c1e96bc..df3009c 100644
  #else
      int size = GXGetTexBufferSize(i_width, i_height, GX_TF_C8, 0, 0);
 diff --git a/src/d/d_meter2.cpp b/src/d/d_meter2.cpp
-index 80dd19c..05e4849 100644
+index 80dd19c7b1..05e4849872 100644
 --- a/src/d/d_meter2.cpp
 +++ b/src/d/d_meter2.cpp
 @@ -459,6 +459,7 @@ void dMeter2_c::setLifeZero() {
@@ -6806,7 +6736,7 @@ index 2e8bb1e8d1..8fda54f747 100644
      field_0x730 = s_button_b_scale * i_scale;
      mpButtonB->scale(field_0x730 * field_0x734, field_0x730 * field_0x734);
 diff --git a/src/d/d_meter2_info.cpp b/src/d/d_meter2_info.cpp
-index 3bb9ffd..9c96d4d 100644
+index 3bb9ffdcd3..9c96d4dd7e 100644
 --- a/src/d/d_meter2_info.cpp
 +++ b/src/d/d_meter2_info.cpp
 @@ -356,6 +356,7 @@ void dMeter2Info_c::decMsgKeyWaitTimer() {
@@ -6915,7 +6845,7 @@ index 068fcf3b53..c453e437f7 100644
      JUT_ASSERT(2442, mpScreen != NULL);
  
 diff --git a/src/d/d_msg_flow.cpp b/src/d/d_msg_flow.cpp
-index 222e323..4a60908 100644
+index 222e323e78..4a60908b0c 100644
 --- a/src/d/d_msg_flow.cpp
 +++ b/src/d/d_msg_flow.cpp
 @@ -2358,7 +2358,7 @@ int dMsgFlow_c::event020(mesg_flow_node_event* i_flowNode_p, fopAc_ac_c* i_speak
@@ -6970,7 +6900,7 @@ index c41d90ed37..ab18e9a429 100644
              break;
      }
 diff --git a/src/d/d_ovlp_fade.cpp b/src/d/d_ovlp_fade.cpp
-index a378f98..fc1a23a 100644
+index a378f982a0..fc1a23a168 100644
 --- a/src/d/d_ovlp_fade.cpp
 +++ b/src/d/d_ovlp_fade.cpp
 @@ -108,7 +108,17 @@ static int dOvlpFd_FadeIn(overlap1_class* i_this) {
@@ -6992,7 +6922,7 @@ index a378f98..fc1a23a 100644
      return 1;
  }
 diff --git a/src/d/d_ovlp_fade3.cpp b/src/d/d_ovlp_fade3.cpp
-index 6f0fe54..ec3eefc 100644
+index 6f0fe5413f..ec3eefcfbe 100644
 --- a/src/d/d_ovlp_fade3.cpp
 +++ b/src/d/d_ovlp_fade3.cpp
 @@ -157,7 +157,14 @@ void dOvlpFd3_c::execFirstSnap() {
@@ -7011,7 +6941,7 @@ index 6f0fe54..ec3eefc 100644
  
      if (mTimer == 0) {
 diff --git a/src/d/d_pane_class.cpp b/src/d/d_pane_class.cpp
-index f833857..bf7cb63 100644
+index f833857873..bf7cb63333 100644
 --- a/src/d/d_pane_class.cpp
 +++ b/src/d/d_pane_class.cpp
 @@ -19,6 +19,7 @@
@@ -7031,7 +6961,7 @@ index f833857..bf7cb63 100644
      mFlags = flags;
      initiate(pane, p_heap);
 diff --git a/src/d/d_s_play.cpp b/src/d/d_s_play.cpp
-index 4bc620d..3ed01d9 100644
+index 4bc620d5e2..3ed01d9dc6 100644
 --- a/src/d/d_s_play.cpp
 +++ b/src/d/d_s_play.cpp
 @@ -1659,6 +1659,14 @@ static int dScnPly_Create(scene_class* i_this) {
@@ -7050,7 +6980,7 @@ index 4bc620d..3ed01d9 100644
      #if TARGET_PC
      autoSaved = FALSE;
 diff --git a/src/d/d_s_room.cpp b/src/d/d_s_room.cpp
-index dd34f09..945ade3 100644
+index dd34f09fe2..945ade319f 100644
 --- a/src/d/d_s_room.cpp
 +++ b/src/d/d_s_room.cpp
 @@ -502,7 +502,19 @@ static int dScnRoom_Create(scene_class* i_this) {
@@ -7074,7 +7004,7 @@ index dd34f09..945ade3 100644
  
  static scene_method_class l_dScnRoom_Method = {
 diff --git a/src/dusk/OSContext.cpp b/src/dusk/OSContext.cpp
-index d2bb180..90e2f25 100644
+index d2bb1803ea..90e2f25d43 100644
 --- a/src/dusk/OSContext.cpp
 +++ b/src/dusk/OSContext.cpp
 @@ -5,6 +5,7 @@
@@ -7086,7 +7016,7 @@ index d2bb180..90e2f25 100644
  
  #ifdef __cplusplus
 diff --git a/src/dusk/OSMutex.cpp b/src/dusk/OSMutex.cpp
-index b3127eb..e92f758 100644
+index b3127eb6fc..e92f758fb6 100644
 --- a/src/dusk/OSMutex.cpp
 +++ b/src/dusk/OSMutex.cpp
 @@ -32,7 +32,29 @@ static std::unordered_map<OSMutex*, std::unique_ptr<PCMutexData>>& GetMutexMap()
@@ -7120,7 +7050,7 @@ index b3127eb..e92f758 100644
      auto& map = GetMutexMap();
      auto it = map.find(mutex);
 diff --git a/src/dusk/OSThread.cpp b/src/dusk/OSThread.cpp
-index ac86a0e..b0c79c8 100644
+index ac86a0ecce..b0c79c8b16 100644
 --- a/src/dusk/OSThread.cpp
 +++ b/src/dusk/OSThread.cpp
 @@ -16,8 +16,10 @@
@@ -7163,7 +7093,7 @@ index ac86a0e..b0c79c8 100644
      OSClearContext(&thread->context);
  
 diff --git a/src/dusk/audio/DuskAudioSystem.cpp b/src/dusk/audio/DuskAudioSystem.cpp
-index bdb2aca..51c80a3 100644
+index bdb2acaf65..51c80a384c 100644
 --- a/src/dusk/audio/DuskAudioSystem.cpp
 +++ b/src/dusk/audio/DuskAudioSystem.cpp
 @@ -15,6 +15,7 @@
@@ -7219,7 +7149,7 @@ index bdb2aca..51c80a3 100644
  }
  
 diff --git a/src/dusk/audio/DuskDsp.cpp b/src/dusk/audio/DuskDsp.cpp
-index 92bfb74..4fc49b7 100644
+index 92bfb74cb3..4fc49b7f2e 100644
 --- a/src/dusk/audio/DuskDsp.cpp
 +++ b/src/dusk/audio/DuskDsp.cpp
 @@ -1,7 +1,9 @@
@@ -7782,7 +7712,7 @@ index 92bfb74..4fc49b7 100644
  }
 +#endif
 diff --git a/src/dusk/audio/DuskDsp.hpp b/src/dusk/audio/DuskDsp.hpp
-index ef1eb98..9cdfaf4 100644
+index ef1eb98a6e..9cdfaf4d75 100644
 --- a/src/dusk/audio/DuskDsp.hpp
 +++ b/src/dusk/audio/DuskDsp.hpp
 @@ -108,6 +108,13 @@ namespace dusk::audio {
@@ -7800,7 +7730,7 @@ index ef1eb98..9cdfaf4 100644
       * Get the amount of samples a single "block" of this channel's data has.
       */
 diff --git a/src/dusk/audio/JASCriticalSection.cpp b/src/dusk/audio/JASCriticalSection.cpp
-index 73a2671..260a7dc 100644
+index 73a2671630..260a7dc05f 100644
 --- a/src/dusk/audio/JASCriticalSection.cpp
 +++ b/src/dusk/audio/JASCriticalSection.cpp
 @@ -13,3 +13,15 @@ JASCriticalSection::JASCriticalSection() {
@@ -7820,7 +7750,7 @@ index 73a2671..260a7dc 100644
 +}
 +#endif
 diff --git a/src/dusk/config.cpp b/src/dusk/config.cpp
-index 9afdf58..eeb9bfb 100644
+index 9afdf58421..eeb9bfbc5b 100644
 --- a/src/dusk/config.cpp
 +++ b/src/dusk/config.cpp
 @@ -5,6 +5,7 @@
@@ -7832,7 +7762,7 @@ index 9afdf58..eeb9bfb 100644
  #include <absl/container/flat_hash_map.h>
  #include <borealis/io.hpp>
 diff --git a/src/dusk/game_clock.cpp b/src/dusk/game_clock.cpp
-index cbaa49e..c21ed0b 100644
+index cbaa49ec02..c21ed0b2b4 100644
 --- a/src/dusk/game_clock.cpp
 +++ b/src/dusk/game_clock.cpp
 @@ -1,10 +1,15 @@
@@ -7882,7 +7812,7 @@ index cbaa49e..c21ed0b 100644
      return out;
  }
 diff --git a/src/dusk/globals.cpp b/src/dusk/globals.cpp
-index 3464947..80c82f0 100644
+index 34649470c9..80c82f07c7 100644
 --- a/src/dusk/globals.cpp
 +++ b/src/dusk/globals.cpp
 @@ -26,7 +26,9 @@ dKankyo_HIO_c g_kankyoHIO;
@@ -7896,7 +7826,7 @@ index 3464947..80c82f0 100644
  // DSP
  #include <dolphin/dsp.h>
 diff --git a/src/dusk/interp/frame_interpolation.cpp b/src/dusk/interp/frame_interpolation.cpp
-index 598ddfb..9ccaf11 100644
+index 598ddfb272..9ccaf11e1b 100644
 --- a/src/dusk/interp/frame_interpolation.cpp
 +++ b/src/dusk/interp/frame_interpolation.cpp
 @@ -13,6 +13,17 @@
@@ -8278,7 +8208,7 @@ index 598ddfb..9ccaf11 100644
      }
  }
 diff --git a/src/dusk/interp/frame_interpolation.h b/src/dusk/interp/frame_interpolation.h
-index 028a111..d6f1484 100644
+index 028a111c3e..d6f1484caa 100644
 --- a/src/dusk/interp/frame_interpolation.h
 +++ b/src/dusk/interp/frame_interpolation.h
 @@ -28,6 +28,7 @@ void record_final_mtx(Mtx m);
@@ -8290,7 +8220,7 @@ index 028a111..d6f1484 100644
  
  void begin_presentation(float step);
 diff --git a/src/dusk/interp/vertex.cpp b/src/dusk/interp/vertex.cpp
-index 790f508..95c5878 100644
+index 790f508484..95c5878fa2 100644
 --- a/src/dusk/interp/vertex.cpp
 +++ b/src/dusk/interp/vertex.cpp
 @@ -1,3 +1,4 @@
@@ -8299,7 +8229,7 @@ index 790f508..95c5878 100644
  
  #include "frame_interpolation.h"
 diff --git a/src/dusk/mods/svc/flow.cpp b/src/dusk/mods/svc/flow.cpp
-index c53636d..382d57b 100644
+index c53636d1fa..382d57bc97 100644
 --- a/src/dusk/mods/svc/flow.cpp
 +++ b/src/dusk/mods/svc/flow.cpp
 @@ -1043,6 +1043,7 @@ void release_message_processor(const JMessage::TProcessor* processor) {
@@ -8316,7 +8246,7 @@ index c53636d..382d57b 100644
  }  // namespace dusk::mods::svc
 +#endif  // !DUSK_PLATFORM_PS3
 diff --git a/src/dusk/settings.h b/src/dusk/settings.h
-index 980bc2b..d4abc43 100644
+index 980bc2b150..d4abc43dfe 100644
 --- a/src/dusk/settings.h
 +++ b/src/dusk/settings.h
 @@ -1,6 +1,7 @@
@@ -8328,7 +8258,7 @@ index 980bc2b..d4abc43 100644
  #include "dusk/config_var.hpp"
  #include "dusk/ui/controls.hpp"
 diff --git a/src/dusk/stubs.cpp b/src/dusk/stubs.cpp
-index fb6ef4c..b5e9c50 100644
+index fb6ef4cf41..b5e9c5000f 100644
 --- a/src/dusk/stubs.cpp
 +++ b/src/dusk/stubs.cpp
 @@ -49,131 +49,6 @@ u32 OSGetSoundMode() {
@@ -8505,7 +8435,7 @@ index fb6ef4c..b5e9c50 100644
      STUB_LOG();
      *xf_wait_in = 0;
 diff --git a/src/dusk/version.cpp b/src/dusk/version.cpp
-index fe98195..0c1b242 100644
+index fe98195126..31466ebb2a 100644
 --- a/src/dusk/version.cpp
 +++ b/src/dusk/version.cpp
 @@ -1,6 +1,11 @@
@@ -8568,7 +8498,7 @@ index fe98195..0c1b242 100644
  
  bool isGcn() {
 diff --git a/src/f_ap/f_ap_game.cpp b/src/f_ap/f_ap_game.cpp
-index 6d8c621..f6a07d3 100644
+index 6d8c621e58..f6a07d3365 100644
 --- a/src/f_ap/f_ap_game.cpp
 +++ b/src/f_ap/f_ap_game.cpp
 @@ -821,7 +821,10 @@ void fapGm_Execute() {
@@ -8607,7 +8537,7 @@ index 6d8c621..f6a07d3 100644
  #endif
  }
 diff --git a/src/f_op/f_op_scene_req.cpp b/src/f_op/f_op_scene_req.cpp
-index abcb6ce..ca4720f 100644
+index abcb6ce848..ca4720f595 100644
 --- a/src/f_op/f_op_scene_req.cpp
 +++ b/src/f_op/f_op_scene_req.cpp
 @@ -52,8 +52,17 @@ static cPhs_Step fopScnRq_phase_Done(scene_request_class* i_sceneReq) {
@@ -8629,7 +8559,7 @@ index abcb6ce..ca4720f 100644
      switch (phase_state) {
      case cPhs_NEXT_e:
 diff --git a/src/f_pc/f_pc_base.cpp b/src/f_pc/f_pc_base.cpp
-index f876774..63f702e 100644
+index f876774214..63f702ebf4 100644
 --- a/src/f_pc/f_pc_base.cpp
 +++ b/src/f_pc/f_pc_base.cpp
 @@ -99,10 +99,22 @@ int fpcBs_IsDelete(base_process_class* i_proc) {
@@ -8671,7 +8601,7 @@ index f876774..63f702e 100644
      case cPhs_COMPLEATE_e:
          fpcBs_DeleteAppend(i_proc);
 diff --git a/src/f_pc/f_pc_create_req.cpp b/src/f_pc/f_pc_create_req.cpp
-index e5fdd5e..8797567 100644
+index e5fdd5ef00..879756700d 100644
 --- a/src/f_pc/f_pc_create_req.cpp
 +++ b/src/f_pc/f_pc_create_req.cpp
 @@ -94,6 +94,17 @@ BOOL fpcCtRq_Do(create_request* i_request) {
@@ -8711,7 +8641,7 @@ index e5fdd5e..8797567 100644
  
  create_request* fpcCtRq_Create(layer_class* i_layer, u32 i_size, create_request_method_class* i_methods) {
 diff --git a/src/f_pc/f_pc_draw.cpp b/src/f_pc/f_pc_draw.cpp
-index 8c53618..c9d1820 100644
+index 8c53618219..c9d18201aa 100644
 --- a/src/f_pc/f_pc_draw.cpp
 +++ b/src/f_pc/f_pc_draw.cpp
 @@ -13,6 +13,12 @@
@@ -8742,7 +8672,7 @@ index 8c53618..c9d1820 100644
          return ret;
      }
 diff --git a/src/f_pc/f_pc_executor.cpp b/src/f_pc/f_pc_executor.cpp
-index b2a343a..11a5cab 100644
+index b2a343aab2..11a5cab691 100644
 --- a/src/f_pc/f_pc_executor.cpp
 +++ b/src/f_pc/f_pc_executor.cpp
 @@ -29,11 +29,24 @@ BOOL fpcEx_IsExist(fpc_ProcID i_id) {
@@ -8771,7 +8701,7 @@ index b2a343a..11a5cab 100644
  
  int fpcEx_ToLineQ(base_process_class* i_proc) {
 diff --git a/src/f_pc/f_pc_manager.cpp b/src/f_pc/f_pc_manager.cpp
-index b9952a2..45fe870 100644
+index b9952a27a4..45fe870e9b 100644
 --- a/src/f_pc/f_pc_manager.cpp
 +++ b/src/f_pc/f_pc_manager.cpp
 @@ -27,6 +27,13 @@
@@ -8861,7 +8791,7 @@ index b9952a2..45fe870 100644
              }
  
 diff --git a/src/helpers/string.cpp b/src/helpers/string.cpp
-index 67b8115..d0523f9 100644
+index 67b8115c51..d0523f97fd 100644
 --- a/src/helpers/string.cpp
 +++ b/src/helpers/string.cpp
 @@ -1,5 +1,6 @@
@@ -8872,7 +8802,7 @@ index 67b8115..d0523f9 100644
  
  namespace {
 diff --git a/src/m_Do/m_Do_ext.cpp b/src/m_Do/m_Do_ext.cpp
-index f2f4216..a4356b2 100644
+index f2f4216ffc..a4356b2798 100644
 --- a/src/m_Do/m_Do_ext.cpp
 +++ b/src/m_Do/m_Do_ext.cpp
 @@ -1538,6 +1538,7 @@ void mDoExt_McaMorf::entryDL() {
@@ -9424,7 +9354,7 @@ index 6bc98b28a7..fee2d36983 100644
  }
  
 diff --git a/src/m_Do/m_Do_machine.cpp b/src/m_Do/m_Do_machine.cpp
-index 3d0acca..0d431ba 100644
+index 3d0acca1a9..0d431ba03e 100644
 --- a/src/m_Do/m_Do_machine.cpp
 +++ b/src/m_Do/m_Do_machine.cpp
 @@ -862,7 +862,12 @@ int mDoMch_Create() {
@@ -9441,7 +9371,7 @@ index 3d0acca..0d431ba 100644
  
      JFWSystem::setSysHeapSize(arenaSize);
 diff --git a/src/m_Do/m_Do_main.cpp b/src/m_Do/m_Do_main.cpp
-index e713e13..d538359 100644
+index e713e1308d..d538359c5e 100644
 --- a/src/m_Do/m_Do_main.cpp
 +++ b/src/m_Do/m_Do_main.cpp
 @@ -35,6 +35,14 @@

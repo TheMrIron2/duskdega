@@ -36,7 +36,7 @@ extern "C" {
 extern const char* ps3_stage_name(int id);
 unsigned ps3_mtx_selftest(unsigned n, unsigned ticks[2]);
 extern unsigned ps3_anm_check[4];
-extern volatile int ps3_opt_grass, ps3_opt_trisort, ps3_opt_copyhide, ps3_opt_thin, ps3_opt_flower, ps3_opt_minimap, ps3_opt_mixer, ps3_opt_latesync, ps3_opt_mixskip, ps3_opt_grass_spu, ps3_opt_mix_spu, ps3_opt_mix_check, ps3_opt_pipeline, ps3_opt_vtx_split, ps3_opt_bloom_merge, ps3_opt_alphakill, ps3_opt_fastload, ps3_opt_jpafast, ps3_opt_ptclspu, ps3_opt_longframe, ps3_opt_mtxspu, ps3_opt_cloudtrim, ps3_opt_cloudlayer, ps3_opt_dofskip, ps3_opt_mtxvec, ps3_opt_tevlin, ps3_opt_fptest, ps3_opt_zones, ps3_opt_gxrepeat, ps3_opt_mapcache, ps3_opt_skylast, ps3_opt_gpuprof, ps3_opt_gpudraws, ps3_opt_scanout, ps3_opt_prepass, ps3_opt_zcomp, ps3_opt_cull, ps3_opt_gxbatch, ps3_opt_wholeload, ps3_opt_presentq, ps3_opt_interpcheck, ps3_opt_ind, ps3_opt_atest2, ps3_ind_dump, ps3_flicker_probe, ps3_flicker_done, ps3_opt_bakedmatch, ps3_exit_mode;
+extern volatile int ps3_opt_grass, ps3_opt_trisort, ps3_opt_copyhide, ps3_opt_flower, ps3_opt_minimap, ps3_opt_mixer, ps3_opt_latesync, ps3_opt_mixskip, ps3_opt_grass_spu, ps3_opt_mix_spu, ps3_opt_mix_check, ps3_opt_pipeline, ps3_opt_vtx_split, ps3_opt_bloom_merge, ps3_opt_alphakill, ps3_opt_fastload, ps3_opt_jpafast, ps3_opt_ptclspu, ps3_opt_longframe, ps3_opt_mtxspu, ps3_opt_cloudtrim, ps3_opt_cloudlayer, ps3_opt_dofskip, ps3_opt_mtxvec, ps3_opt_tevlin, ps3_opt_fptest, ps3_opt_zones, ps3_opt_gxrepeat, ps3_opt_mapcache, ps3_opt_skylast, ps3_opt_gpuprof, ps3_opt_gpudraws, ps3_opt_scanout, ps3_opt_prepass, ps3_opt_zcomp, ps3_opt_cull, ps3_opt_gxbatch, ps3_opt_wholeload, ps3_opt_presentq, ps3_opt_interpcheck, ps3_opt_ind, ps3_opt_atest2, ps3_ind_dump, ps3_flicker_probe, ps3_flicker_done, ps3_opt_bakedmatch, ps3_exit_mode;
 extern unsigned char* ps3_flicker_buf;
 extern unsigned ps3_flicker_n;
 extern "C" volatile int dev_far_clip; // rsxdev_cell.c: the far plane cuts (1) or clamps (0)
@@ -1274,7 +1274,6 @@ bool command(const char* line) {
         }
         else if (!std::strcmp(a, "ownseg")) ps3_opt_ownseg = n1;
         else if (!std::strcmp(a, "copyhide")) ps3_opt_copyhide = n1;
-        else if (!std::strcmp(a, "thin")) ps3_opt_thin = n1;
         else if (!std::strcmp(a, "longframe")) ps3_opt_longframe = n1;
         else if (!std::strcmp(a, "mtxspu")) ps3_opt_mtxspu = n1;
         else if (!std::strcmp(a, "cloudtrim")) ps3_opt_cloudtrim = n1;
