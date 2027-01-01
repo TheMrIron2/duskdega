@@ -296,7 +296,8 @@ int job_ptcl(uint32_t job_ea, int prefetch)
             bank ^= 1;
             pending = node_at(node_buf[bank], next, 1);
         }
-        if ((nw[N_STATUS] & 8) == 0 && !(g.thin && (node_ea / NODE_BYTES & 1)) && place(n, nw, node_ea, m)) {
+        if ((nw[N_STATUS] & 8) == 0 && place(n, nw, node_ea, m) &&
+            !(g.thin != 0.0f && thin_drop(node_ea / NODE_BYTES, -m[2][3], g.thin, PTCL_KEPT))) {
             if (g.clr0) {
                 clr0 = tint(g.prm_from_ptcl ? nw[(0x8 + 0x8C) / 4] : g.prm, g.global_prm);
                 if (g.prm_anm) {

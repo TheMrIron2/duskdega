@@ -2112,7 +2112,7 @@ index 0dcaa3b..eb2e48e 100644
      JSULink<JPABaseEmitter>* pNext = NULL;
      for (JSULink<JPABaseEmitter>* pLink = pEmtrUseList[group_id].getFirst();
 diff --git a/libs/JSystem/src/JParticle/JPAResource.cpp b/libs/JSystem/src/JParticle/JPAResource.cpp
-index aaddb1ae5f..88dfda0a87 100644
+index aaddb1ae5f..f31d93813c 100644
 --- a/libs/JSystem/src/JParticle/JPAResource.cpp
 +++ b/libs/JSystem/src/JParticle/JPAResource.cpp
 @@ -16,9 +16,17 @@
@@ -2152,7 +2152,7 @@ index aaddb1ae5f..88dfda0a87 100644
              // JPASetPointSize, JPASetLineWidth
              return;
          }
-@@ -1001,6 +1010,212 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
+@@ -1001,6 +1010,219 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
      }
  }
  
@@ -2163,11 +2163,18 @@ index aaddb1ae5f..88dfda0a87 100644
 +extern "C" const void* GXPs3FifoAt(u32 mark);
 +extern "C" unsigned ps3_frame_serial;
 +extern "C" volatile int ps3_opt_ptclspu;
-+extern "C" volatile int ps3_load_level; // rsx_backend.c
++extern "C" volatile float ps3_load_haze; // rsx_backend.c
 +
-+// While the RSX is behind, half of the sprites that bend the picture are left out: the same ones in every frame.
-+static bool haze_thin(const JPAResource* res) {
-+    return ps3_load_level >= 2 && res->getEts() != nullptr && res->getEts()->isUseIndirect();
++// While the RSX is behind, sprites that bend the picture are left out from this distance on, the farthest first (thin_drop).
++static float haze_thin(const JPAResource* res) {
++    return res->getEts() != nullptr && res->getEts()->isUseIndirect() ? ps3_load_haze : 0.0f;
++}
++
++static bool haze_gone(const JPAEmitterWorkData* work, const JPANode<JPABaseParticle>* node, float thin) {
++    const auto& cam = work->mPosCamMtx[2];
++    const auto& at = node->mData.mPosition;
++    return thin != 0.0f && thin_drop(static_cast<u32>(reinterpret_cast<uintptr_t>(node) / sizeof(*node)),
++                                     -(cam[0] * at.x + cam[1] * at.y + cam[2] * at.z + cam[3]), thin, PTCL_KEPT);
 +}
 +volatile int ps3_opt_ptclspu = 1; // lab: 0 on the main thread, 2 both, compared
 +
@@ -2365,7 +2372,7 @@ index aaddb1ae5f..88dfda0a87 100644
  static bool draw_particle_batch(JPAEmitterWorkData* work) {
      ZoneScoped;
  
-@@ -1039,6 +1254,57 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
+@@ -1039,6 +1261,57 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
      JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
                                                  work->mpEmtr->mAlivePtclBase.getFirst();
  
@@ -2375,7 +2382,7 @@ index aaddb1ae5f..88dfda0a87 100644
 +    if (asIs) {
 +        PtclJob* job = nullptr;
 +        u32 mark = 0;
-+        const bool thin = haze_thin(res);
++        const float thin = haze_thin(res);
 +        if (ps3_opt_ptclspu && node != work->mpEmtr->mAlivePtclBase.getEnd()) {
 +            job = spu_particles(work, useClr0, useClr1, info.hasPtclTexMtx);
 +            const u32 seq = job != nullptr ? spu_submit(job) : 0;
@@ -2398,7 +2405,7 @@ index aaddb1ae5f..88dfda0a87 100644
 +            __builtin_prefetch(following != nullptr ? following->getObject() : nullptr);
 +            work->mpCurNode = node;
 +            ctx.age = particle->mAge;
-+            if (thin && (reinterpret_cast<uintptr_t>(node) / sizeof(*node) & 1)) {
++            if (haze_gone(work, node, thin)) {
 +                node = following;
 +                continue;
 +            }
@@ -2423,6 +2430,38 @@ index aaddb1ae5f..88dfda0a87 100644
      GXBegin(GX_QUADS, GX_VTXFMT1, GX_AUTO);
      while (node != work->mpEmtr->mAlivePtclBase.getEnd()) {
          work->mpCurNode = node;
+@@ -1101,11 +1374,19 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
+ 
+     ParticleDrawCtx ctx{}; // immediate mode
+ #endif
++#if DUSK_PLATFORM_PS3
++    const float thin = haze_thin(this);
++#endif
+ 
+     if (pBsp->isDrawFwdAhead()) {
+         JPANode<JPABaseParticle>* node = work->mpEmtr->mAlivePtclBase.getLast();
+         for (; node != work->mpEmtr->mAlivePtclBase.getEnd(); node = node->getPrev()) {
+             work->mpCurNode = node;
++#if DUSK_PLATFORM_PS3
++            if (haze_gone(work, node, thin)) {
++                continue;
++            }
++#endif
+ #if TARGET_PC
+             JPABaseParticle scratch;
+             JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
+@@ -1120,6 +1401,11 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
+         JPANode<JPABaseParticle>* node = work->mpEmtr->mAlivePtclBase.getFirst();
+         for (; node != work->mpEmtr->mAlivePtclBase.getEnd(); node = node->getNext()) {
+             work->mpCurNode = node;
++#if DUSK_PLATFORM_PS3
++            if (haze_gone(work, node, thin)) {
++                continue;
++            }
++#endif
+ #if TARGET_PC
+             JPABaseParticle scratch;
+             JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
 diff --git a/libs/JSystem/src/JUtility/JUTException.cpp b/libs/JSystem/src/JUtility/JUTException.cpp
 index 9e00bce..addd5c9 100644
 --- a/libs/JSystem/src/JUtility/JUTException.cpp

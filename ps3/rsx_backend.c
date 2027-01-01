@@ -252,10 +252,26 @@ static struct {
     float ratio;             // four samples' time to two's, as measured at the changes
     u32 frames, over, most, changes[2], on4; uint64_t sum; // for the log
 } load = { .samples = 2, .need = 60, .since = 300, .ratio = 1.3f };
-// Level 1: less anisotropy. 2: also half of the sprites that bend the picture (heat haze: 4 to 5 ms at 1080p), and no blur
-// behind a target.
-#define LOAD_LEVELS 2
-volatile int ps3_load_level;       // for the game's thread
+// What each level of load leaves out, the least visible first: leaves and heat haze far away, then nearer; then also
+// anisotropy; then the blur behind a target.
+#define LOAD_LEVELS 4
+#define LOAD_ANISO 3
+#define LOAD_BLUR 4
+static const struct {
+    u32 most, back; // us a picture: over it the next level follows, under it the one before returns
+    float leaf;     // leaves go from a distance of so many times their size
+    float haze;     // the sprites that bend the picture go from this distance (4 to 5 ms at 1080p, all of them)
+} load_cuts[LOAD_LEVELS + 1] = {
+    { 14000, 13000, 64.0f, 32000.0f }, // nothing goes
+    { 14000, 13000, 24.0f, 8000.0f },
+    { 14600, 13000, 12.0f, 4000.0f },
+    { 15400, 13300, 8.0f, 2000.0f },
+    { ~0u, 13600, 6.0f, 1000.0f },
+};
+volatile int ps3_load_level;       // for the game's thread: 1 from LOAD_ANISO on, 2 from LOAD_BLUR on
+volatile float ps3_load_haze;      // the same: 0 or load_cuts' haze on its way from one level to the next
+static float load_leaf, load_leaf_now = 64.0f, load_haze_now = 32000.0f;
+volatile int ps3_opt_thin = -1;    // lab: a level's leaves and haze whatever the load is, or -1
 volatile int ps3_opt_loadadd;      // lab: us more than measured
 static u32 pace_level;             // the recording's level
 #define TILE_AA_COLOR (DEV_SCAN_BUFS + 2)
@@ -3532,7 +3548,7 @@ static int draw_aniso(const GpState* s)
     const bool cut = ((at >> 16) & 7) != 7 || ((at >> 19) & 7) != 7;
 
     // Under load the game's own for those, and SOFT_ANISO for the rest.
-    if (load.level != 0 && ps3_opt_aniso > SOFT_ANISO) {
+    if (load.level >= LOAD_ANISO && ps3_opt_aniso > SOFT_ANISO) {
         return soft || cut ? 1 : SOFT_ANISO;
     }
     return soft && ps3_opt_aniso > SOFT_ANISO ? SOFT_ANISO : ps3_opt_aniso;
@@ -4849,7 +4865,8 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
     u32 phase = s->bp[0x7F] & 0xFF, cull = (s->bp[0x00] >> 14) & 3, io, seq, part, begin = 0;
     const float (*eye)[4] = (const float (*)[4]) vc[C_MTX + (int) vc[C_MIDX][0]];
     float m[3][4], m2[3][4], face;
-    bool two = false;
+    const u32 at = s->bp[0xF3];
+    bool two = false, leaves;
     SpuJob job;
     CullJob* j;
     void* out;
@@ -4896,6 +4913,10 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
     if (out == NULL) {
         return 0;
     }
+    // Foliage: the level's own, many small strips with holes, seen from both sides. Fences and ladders are fewer or larger
+    // pieces, or have one side.
+    leaves = load_leaf != 0.0f && phase == 1 && cull == 0 && ((at & 0x070000) != 0x070000 || (at & 0x380000) != 0x380000) &&
+             e->nidx >= 3000 && e->ndraws * 12 > e->nidx && vc[C_PROJ + 3][2] == -1.0f;
     for (part = 0; part < e->cull_parts; part++) {
         // Solid or cut out: tested against the depth (nearer wins) and written to it, not mixed.
         const u32 z = s->bp[0x40], c = s->bp[0x41];
@@ -4916,6 +4937,9 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
         if (two) {
             memcpy(j->m2, m2, sizeof(m2));
         }
+        j->thin = leaves ? load_leaf : 0.0f;
+        j->unproj[0] = 1.0f / vc[C_PROJ][0];
+        j->unproj[1] = 1.0f / vc[C_PROJ + 1][1];
         memset(&job, 0, sizeof(job));
         job.type = SPUJOB_CULL;
         job.a[0] = (u32) (uintptr_t) j;
@@ -7692,12 +7716,11 @@ static int twin_make(u32 k, u32 words, u32* why)
 }
 
 // The load. Two pictures have to fit in the 33.3 ms of a game frame; they queue up for the TV, so one may take a little
-// longer than its 16.7 ms when the other does not. Too much for that: Auto goes from four samples to two at once, also when
-// the time rises towards it; with two samples already, effects are cut back a level. All of it returns, the effects first,
+// longer than its 16.7 ms when the other does not. From 14 ms on, to have time left for what comes: Auto goes from four
+// samples to two at once, also when the time rises towards it; with two samples already, effects are cut back a level. All of it returns, the effects first,
 // once there has been time to spare for a while, longer each time it did not last.
-#define LOAD_MOST 15800 // us a picture
-#define LOAD_SOON 14300 // from here on the rise over the last frame counts
-#define LOAD_BACK 13800 // what a picture may take after going up
+#define LOAD_FAST 15800 // us a picture: no time to see what the last level brought
+#define LOAD_SETTLE 24  // frames otherwise
 #define LOAD_NEED 60    // frames, 2 s
 #define LOAD_KEPT 300   // frames going up has to last
 
@@ -7776,28 +7799,40 @@ static void load_step(u32 us, u32 samples, u32 level)
         load.ratio = (load.ratio + r) * 0.5f;
     }
     load.from = 0;
-    ahead = load.last != 0 && us > load.last && us > LOAD_SOON ? us + (us - load.last) * 2 : us;
+    ahead = load.last != 0 && us > load.last && us + 1500 > load_cuts[load.level].most ? us + (us - load.last) * 2 : us;
     load.us = load.last = us;
     if (++load.since == LOAD_KEPT * 4) {
         load.need = LOAD_NEED;
     }
-    if (ahead > LOAD_MOST) {
+    if (ahead > load_cuts[load.level].most) {
         load.calm = 0;
         if (both && load.samples == 4) {
             load_change(2, load.level, false);
-        } else if (++load.hot >= 2 && load.level < LOAD_LEVELS) {
+        } else if (++load.hot >= (us > LOAD_FAST ? 2 : LOAD_SETTLE) && load.level < LOAD_LEVELS) {
             load_change(load.samples, load.level + 1, false);
         }
         return;
     }
     load.hot = 0;
-    if (load.level != 0 ? us < LOAD_BACK : both && load.samples == 2 && !ps3_uncapped && (float) us * load.ratio < LOAD_BACK) {
+    if (load.level != 0 ? us < load_cuts[load.level].back : both && load.samples == 2 && !ps3_uncapped && (float) us * load.ratio < (float) load_cuts[0].back) {
         if (++load.calm >= load.need) {
             load_change(load.level != 0 ? load.samples : 4, load.level != 0 ? load.level - 1 : 0, true);
         }
     } else {
         load.calm = 0;
     }
+}
+
+// What the level leaves out, for the recording that follows. The distances get there in about half a second.
+static void load_cut(void)
+{
+    const u32 to = ps3_opt_thin >= 0 && ps3_opt_thin <= LOAD_LEVELS ? (u32) ps3_opt_thin : load.level;
+
+    ps3_load_level = load.level >= LOAD_BLUR ? 2 : load.level >= LOAD_ANISO ? 1 : 0;
+    load_leaf_now += (load_cuts[to].leaf - load_leaf_now) * 0.12f;
+    load_haze_now += (load_cuts[to].haze - load_haze_now) * 0.12f;
+    load_leaf = load_leaf_now < load_cuts[0].leaf * 0.95f ? load_leaf_now : 0.0f;
+    ps3_load_haze = load_haze_now < load_cuts[0].haze * 0.95f ? load_haze_now : 0.0f;
 }
 
 // A picture without one in between. At 30 pictures a second there is time for everything.
@@ -7935,7 +7970,7 @@ static void twin_frame(u32 xfb)
             pace_frame++;
             pace_measure();
             load_watch();
-            ps3_load_level = (int) load.level;
+            load_cut();
             two = paced && ps3_opt_extra && pace_two;
 
             mid2 = two ? twin_make2(k, words) : -1;

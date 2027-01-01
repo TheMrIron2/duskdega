@@ -457,13 +457,14 @@ them. Time stamps around each picture's commands give the RSX's time, read a
 frame or two later (`pace_measure`, `load_step`). Two pictures have to fit in
 33.3 ms.
 
-* Over 15.8 ms a picture, or on the way there by the rise over the last
+* Over 14 ms a picture, or on the way there by the rise over the last
   frame, four samples become two at once.
-* Still over with two, the effects are cut back a level: 1 less anisotropy,
-  2 also half of the heat-haze sprites and no blur behind a target. Two
-  frames in a row over the limit are needed for each level.
-* Everything returns, the effects first, after 2 s in which the picture would
-  fit in 13.8 ms. The wait doubles each time it does not last. How much more
+* Still over with two, the effects are cut back in four levels (`load_cuts`):
+  1 and 2 leaves and heat haze far away, 3 also less anisotropy, 4 no blur
+  behind a target. They follow at 14, 14, 14.6 and 15.4 ms, 0.8 s apart, or
+  two frames apart over 15.8 ms.
+* Everything returns, the effects first, after 2 s in which the picture takes
+  less than 13 to 13.6 ms. The wait doubles each time it does not last. How much more
   four samples take is measured at the changes themselves.
 * The number of samples is part of a recorded frame, so it changes with a new
   recording. The tiles and ZCull change when that recording goes to the RSX,
@@ -627,6 +628,21 @@ pixels are known, three pictures later. `opt copyhide 0` makes every copy again.
 In front of the twilight wall both copies have a use: the shimmer sprites read
 the first, the glow the second. RPCS3 shows the water right after turning from
 the pond and back; the gain is not yet timed on the PS3.
+
+**Thinning by distance** (`thin_drop`, `opt thin 0` to `4`; -1 is by load).
+The culling SPU drops leaves that are small on the screen: the farther away one is for
+its size, the sooner. Each has a limit of its own, so few go at a time and none
+comes and goes with the view's direction; 3 of 8 always stay. Only the level's
+two-sided cut-out lists of 1,000 triangles or more, in strips of less than four
+on average, count as foliage: no fence, ladder or character. On the forest path level 4
+leaves 13,700 of 21,700 triangles, and the picture looks nearly the same. Heat
+haze goes from the farthest sprite on, and 1 of 4 stays. The level 2 of before
+never reached the shimmer sprites, which are not drawn in batches. Time on the
+PS3 is not measured yet.
+
+**Four samples never ran on the PS3.** The two 40 MiB buffers fit, but the 40 MiB
+kept for textures then do not, by at least 0.9 MiB ("no local memory for
+41943040 bytes" in the log). They would also need a picture of about 10 ms.
 
 Next: that time, the leaves (4.3 ms), the final pass (2 ms) and the minimap (0.7
 to 0.9 ms).

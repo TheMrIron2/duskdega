@@ -58,6 +58,11 @@ static const uint16_t* by_distance(Room* room, uint32_t n)
     return ordered;
 }
 
+static inline V spu_sqrt_est(V v)
+{
+    return spu_mul(v, spu_rsqrte(v));
+}
+
 static inline V splat(V v, int i)
 {
     static const B s[3] = { { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
@@ -95,7 +100,8 @@ int job_cull(uint32_t ea)
     }
     face = spu_splats(c.face);
     for (pass = 0; pass <= last; pass++) {
-    uint32_t tri = 0;
+    uint32_t tri = 0, card_end = 0;
+    int gone = 0; // the leaf the triangle is of
 
     if (pass == 1) {
         memcpy(c.m, c.m2, sizeof(c.m));
@@ -139,6 +145,22 @@ int job_cull(uint32_t ea)
             keep = (code[la] & code[lb] & code[lc]) == 0;
             keep &= ia != ib && ib != ic && ia != ic;
             keep &= ~spu_extract(spu_gather(spu_cmpgt(spu_mul(t, face), spu_mul(s, tol))), 0) >> 3;
+            if (c.thin != 0.0f && pass == last) {
+                // Each strip has vertices of its own, one after the other: a new leaf starts behind all before it.
+                const uint32_t low = ia < ib ? ia : ib, high = ia > ib ? ia : ib;
+
+                if ((low < ic ? low : ic) >= card_end) {
+                    const V scale = { c.unproj[0], c.unproj[1], 1.0f, 0.0f };
+                    const V e = spu_mul(spu_sub(a, b), scale), f = spu_mul(spu_sub(b, d), scale);
+                    const V ee = spu_mul(e, e), ff = spu_mul(f, f);
+                    const float se = spu_extract(ee, 0) + spu_extract(ee, 1) + spu_extract(ee, 2);
+                    const float sf = spu_extract(ff, 0) + spu_extract(ff, 1) + spu_extract(ff, 2);
+                    const float size = spu_extract(spu_sqrt_est(spu_promote(se > sf ? se : sf, 0)), 0);
+
+                    gone = size > 0.0f && thin_drop(low < ic ? low : ic, spu_extract(a, 2), c.thin * size, LEAF_KEPT);
+                }
+                card_end = (high > ic ? high : ic) + 1 > card_end ? (high > ic ? high : ic) + 1 : card_end;
+            }
             if (pass != last) {
                 seen[tri >> 3] |= (uint8_t) ((keep & 1) << (tri & 7));
                 continue;
@@ -146,6 +168,7 @@ int job_cull(uint32_t ea)
             if (last) {
                 keep |= seen[tri >> 3] >> (tri & 7);
             }
+            keep &= ~(uint32_t) gone;
             if (c.sort) {
                 // The nearest corner's w: its exponent and two more bits.
                 V near = spu_sel(a, b, spu_cmpgt(a, b));
