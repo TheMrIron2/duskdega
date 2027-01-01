@@ -1136,7 +1136,7 @@ static u32 tc_proj_bits(const GpState* s, u32 numtexgens)
 // A bit the GameCube's register does not have: the fog comes before the last stage (J3DPacket.cpp, water).
 #define WATER_FOG 0x100
 volatile int ps3_opt_water = 1; // lab: 0 draws the shine and the bent picture one after the other
-volatile int ps3_opt_shine = 1; // the overlay: 0 leaves the shine out
+volatile int ps3_opt_shine; // the overlay: 1 draws the shine (hard-edged patches at 1080p, 1 ms at the pond)
 unsigned ps3_water_merged;
 
 static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, float vals[XF_TEV_CONSTS][4],

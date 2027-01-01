@@ -19,7 +19,6 @@
 #include <string>
 #include <sys/systime.h>
 #include <sysutil/sysutil.h>
-#include <thread>
 #include <vector>
 
 #include "app_files.hpp"
@@ -32,6 +31,7 @@ extern "C" {
 #include "rsxdev.h"
 }
 #include "warp_bridge.hpp"
+#include "warp_layers.hpp"
 #include <dolphin/dvd.h>
 #include "xmb_icon.hpp"
 
@@ -171,10 +171,34 @@ void postMessage(const char* s, uint32_t color) {
 
 // ---- Warp selection ---------------------------------------------------------------------------------------------
 
-constexpr int MinLayer = -1, MaxLayer = 14;
+constexpr int MaxLayer = 14;
 int regionIdx = 0, mapIdx = 0, roomIdx = 0, pointIdx = 0, layer = -1;
 
 int wrap(int v, int n) { return n <= 0 ? 0 : ((v % n) + n) % n; }
+
+// Whether the chosen room has objects of its own for a layer. -1, the one the story asks for, always goes.
+bool hasLayer(int no) {
+    using namespace ps3::warp;
+    if (no < 0) {
+        return true;
+    }
+    for (const RoomLayers& r : LayerTable) {
+        if (r.room == roomNo(regionIdx, mapIdx, roomIdx) && !std::strcmp(r.stage, mapFile(regionIdx, mapIdx))) {
+            return r.layers >> no & 1;
+        }
+    }
+    return true;
+}
+
+void stepLayer(int dir) {
+    int to = layer + dir;
+    while (to >= -1 && to <= MaxLayer && !hasLayer(to)) {
+        to += dir;
+    }
+    if (to >= -1 && to <= MaxLayer) {
+        layer = to;
+    }
+}
 
 void clampWarp() {
     using namespace ps3::warp;
@@ -182,7 +206,9 @@ void clampWarp() {
     mapIdx = wrap(mapIdx, mapCount(regionIdx));
     roomIdx = wrap(roomIdx, roomCount(regionIdx, mapIdx));
     pointIdx = wrap(pointIdx, pointCount(regionIdx, mapIdx, roomIdx));
-    layer = std::clamp(layer, MinLayer, MaxLayer);
+    if (!hasLayer(layer)) {
+        layer = -1;
+    }
 }
 
 bool warp() {
@@ -233,11 +259,13 @@ uint32_t crc(uint32_t c, const uint8_t* p, size_t n) {
 
 // Writes the same bytes to every open file.
 struct Outputs {
-    std::vector<int> fds;
+    int fds[2];
+    int count = 0;
+    bool good = true;
     void write(const void* p, size_t n) {
-        for (int fd : fds) {
+        for (int i = 0; i < count; ++i) {
             uint64_t done = 0;
-            cellFsWrite(fd, p, n, &done);
+            good = cellFsWrite(fds[i], p, n, &done) == 0 && done == n && good;
         }
     }
 };
@@ -264,8 +292,14 @@ void chunk(Outputs& out, const char* type, const uint8_t* data, uint32_t size) {
     out.write(tail, 4);
 }
 
-// An RGB PNG with stored (uncompressed) deflate blocks: no zlib needed, and quick on the PPE.
-void writePng(Outputs& out, const uint8_t* rgb, uint32_t w, uint32_t h) {
+// An RGB PNG of a picture in local memory with stored (uncompressed) deflate blocks, one a row: no zlib needed, quick on the
+// PPE, and only a few rows in memory. The whole picture is 6 MB, more than the game may have left (std::bad_alloc on
+// hardware, 2027-01-01).
+constexpr uint32_t MaxShotWidth = 1920, ShotRows = 11;
+uint32_t shotRow[MaxShotWidth];
+uint8_t shotBytes[ShotRows * (5 + 1 + MaxShotWidth * 3) + 2 + 4];
+
+void writePng(Outputs& out, const uint32_t* pixels, uint32_t w, uint32_t h, uint32_t pitch) {
     static const uint8_t sig[8] = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1A, '\n'};
     out.write(sig, 8);
     uint8_t ihdr[13];
@@ -277,45 +311,43 @@ void writePng(Outputs& out, const uint8_t* rgb, uint32_t w, uint32_t h) {
     chunk(out, "IHDR", ihdr, 13);
 
     // The zlib stream: header, stored blocks of the filtered rows (filter 0 per row), Adler-32.
-    const size_t rowBytes = static_cast<size_t>(w) * 3 + 1;
-    const size_t total = rowBytes * h;
-    std::vector<uint8_t> idat;
-    idat.reserve(70000);
+    const uint32_t rowBytes = w * 3 + 1;
     uint32_t a = 1, b = 0;
-    size_t pos = 0;
-    bool first = true;
-    auto flush = [&] {
-        chunk(out, "IDAT", idat.data(), static_cast<uint32_t>(idat.size()));
-        idat.clear();
-    };
-    while (pos < total || first) {
-        if (first) {
-            idat.push_back(0x78);
-            idat.push_back(0x01);
-            first = false;
+    uint8_t* to = shotBytes;
+    *to++ = 0x78;
+    *to++ = 0x01;
+    for (uint32_t y = 0; y < h; ++y) {
+        std::memcpy(shotRow, reinterpret_cast<const uint8_t*>(pixels) + static_cast<size_t>(y) * pitch, w * 4);
+        const bool last = y + 1 == h;
+        *to++ = last;
+        *to++ = rowBytes;
+        *to++ = rowBytes >> 8;
+        *to++ = ~rowBytes;
+        *to++ = ~rowBytes >> 8;
+        const uint8_t* row = to;
+        *to++ = 0;
+        for (uint32_t x = 0; x < w; ++x) {
+            const uint32_t p = shotRow[x]; // X8R8G8B8
+            *to++ = p >> 16;
+            *to++ = p >> 8;
+            *to++ = p;
         }
-        const size_t n = std::min<size_t>(65535, total - pos);
-        const bool last = pos + n == total;
-        idat.push_back(last ? 1 : 0);
-        idat.push_back(n & 0xFF);
-        idat.push_back(n >> 8);
-        idat.push_back(~n & 0xFF);
-        idat.push_back((~n >> 8) & 0xFF);
-        for (size_t i = 0; i < n; ++i, ++pos) {
-            const size_t y = pos / rowBytes, x = pos % rowBytes;
-            const uint8_t v = x == 0 ? 0 : rgb[y * w * 3 + (x - 1)];
-            idat.push_back(v);
-            a = (a + v) % 65521;
-            b = (b + a) % 65521;
+        // The sums stay below 2^32 for 5552 bytes.
+        for (uint32_t i = 0; i < rowBytes;) {
+            for (const uint32_t end = std::min(i + 5552, rowBytes); i < end; ++i) {
+                a += row[i];
+                b += a;
+            }
+            a %= 65521;
+            b %= 65521;
         }
         if (last) {
-            uint8_t adler[4];
-            be32(adler, (b << 16) | a);
-            idat.insert(idat.end(), adler, adler + 4);
+            be32(to, (b << 16) | a);
+            to += 4;
         }
-        flush();
-        if (last) {
-            break;
+        if (last || y % ShotRows == ShotRows - 1) {
+            chunk(out, "IDAT", shotBytes, static_cast<uint32_t>(to - shotBytes));
+            to = shotBytes;
         }
     }
     chunk(out, "IEND", nullptr, 0);
@@ -336,7 +368,7 @@ std::string timestamp() {
     return buf;
 }
 
-void saveScreenshot(std::vector<uint8_t> rgb, uint32_t w, uint32_t h, std::string suffix) {
+void saveScreenshot(const uint32_t* pixels, uint32_t w, uint32_t h, uint32_t pitch, const std::string& suffix) {
     static bool crcReady = false;
     if (!crcReady) {
         initCrc();
@@ -344,37 +376,40 @@ void saveScreenshot(std::vector<uint8_t> rgb, uint32_t w, uint32_t h, std::strin
     }
     const auto name = "Dusklight_" + timestamp() + suffix + ".png";
     Outputs out;
-    std::string saved;
+    std::string paths[2], saved;
     for (const auto& dir : {std::string("/dev_usb000/screenshots"), ps3::app::gameDirectory() + "/screenshots"}) {
         cellFsMkdir(dir.c_str(), 0777);
         const auto path = dir + "/" + name;
         int fd = -1;
         if (cellFsOpen(path.c_str(), CELL_FS_O_WRONLY | CELL_FS_O_CREAT | CELL_FS_O_TRUNC, &fd, nullptr, 0) == 0) {
             cellFsChmod(path.c_str(), 0666);
-            out.fds.push_back(fd);
+            paths[out.count] = path;
+            out.fds[out.count++] = fd;
             saved += (saved.empty() ? "" : ", ") + path;
         }
     }
-    if (out.fds.empty()) {
+    if (out.count == 0) {
         std::puts("Dusklight PS3: screenshot: no folder could be written");
         postMessage("Screenshot failed: nowhere to write it", Warn);
-    } else {
-        writePng(out, rgb.data(), w, h);
-        for (int fd : out.fds) {
-            cellFsClose(fd);
+        return;
+    }
+    writePng(out, pixels, w, h, pitch);
+    for (int i = 0; i < out.count; ++i) {
+        cellFsClose(out.fds[i]);
+    }
+    if (!out.good) {
+        for (int i = 0; i < out.count; ++i) {
+            cellFsUnlink(paths[i].c_str());
         }
-        std::printf("Dusklight PS3: screenshot %ux%u saved to %s\n", w, h, saved.c_str());
-        char msg[96];
-        std::snprintf(msg, sizeof(msg), "Screenshot saved (%s)", out.fds.size() > 1 ? "USB + HDD" : "1 copy");
-        postMessage(msg, Good);
+        std::printf("Dusklight PS3: screenshot: writing failed: %s\n", saved.c_str());
+        postMessage("Screenshot failed: is the disk full?", Warn);
+        return;
     }
-    if (suffix.empty() || suffix.back() == 'B') {
-        screenshotBusy = false;
-    }
+    std::printf("Dusklight PS3: screenshot %ux%u saved to %s\n", w, h, saved.c_str());
+    postMessage(out.count > 1 ? "Screenshot saved (USB + HDD)" : "Screenshot saved (1 copy)", Good);
 }
 
-// GP thread, right after the RSX drew the frame: copy it out of local memory (slow reads; done once), then encode
-// and write on a thread of its own so the game keeps going.
+// GP thread, right after the RSX drew the frame. The game waits until the picture is written: it can stay where it is.
 // Lab "shot2": two pictures in a row, the second taken at the next present; each named after what it was (rsx_backend.c
 // ps3_present_kind: an in-between picture of twin frames, or a real one).
 extern "C" volatile int ps3_present_kind;
@@ -382,45 +417,17 @@ std::atomic<int> pairLeft{0};
 
 void onCapture(const uint32_t* pixels, uint32_t w, uint32_t h, uint32_t pitch);
 void onCapture(const uint32_t* pixels, uint32_t w, uint32_t h, uint32_t pitch) {
+    const int left = pairLeft.load() > 0 ? pairLeft.fetch_sub(1) : 0;
     std::string suffix;
-    if (pairLeft.load() > 0) {
-        const int left = pairLeft.fetch_sub(1);
+    if (left > 0) {
         suffix = std::string(ps3_present_kind == 1 ? "_mid" : "_real") + (left == 2 ? "_A" : "_B");
-        if (left == 2) {
-            ps3_gx_request_screenshot(onCapture);
-        }
     }
-    if (!suffix.empty()) {
-        // A pair: two pictures at a time do not fit in the free memory at full size (std::bad_alloc, 2026-12-17), so
-        // each is kept at half the width and height, every second pixel of every second row.
-        const uint32_t hw = w / 2, hh = h / 2;
-        std::vector<uint8_t> half(static_cast<size_t>(hw) * hh * 3);
-        for (uint32_t y = 0; y < hh; ++y) {
-            const auto* src = reinterpret_cast<const uint32_t*>(reinterpret_cast<const uint8_t*>(pixels) + static_cast<size_t>(y * 2) * pitch);
-            uint8_t* dst = half.data() + static_cast<size_t>(y) * hw * 3;
-            for (uint32_t x = 0; x < hw; ++x) {
-                const uint32_t p = src[x * 2];
-                dst[x * 3 + 0] = p >> 16;
-                dst[x * 3 + 1] = p >> 8;
-                dst[x * 3 + 2] = p;
-            }
-        }
-        std::thread(saveScreenshot, std::move(half), hw, hh, std::move(suffix)).detach();
-        return;
+    saveScreenshot(pixels, std::min(w, MaxShotWidth), h, pitch, suffix);
+    if (left == 2) {
+        ps3_gx_request_screenshot(onCapture);
+    } else {
+        screenshotBusy = false;
     }
-    std::vector<uint8_t> rgb(static_cast<size_t>(w) * h * 3);
-    std::vector<uint32_t> row(w);
-    for (uint32_t y = 0; y < h; ++y) {
-        std::memcpy(row.data(), reinterpret_cast<const uint8_t*>(pixels) + static_cast<size_t>(y) * pitch, w * 4);
-        uint8_t* dst = rgb.data() + static_cast<size_t>(y) * w * 3;
-        for (uint32_t x = 0; x < w; ++x) {
-            const uint32_t p = row[x]; // X8R8G8B8
-            dst[x * 3 + 0] = p >> 16;
-            dst[x * 3 + 1] = p >> 8;
-            dst[x * 3 + 2] = p;
-        }
-    }
-    std::thread(saveScreenshot, std::move(rgb), w, h, std::move(suffix)).detach();
 }
 
 void takeScreenshot() {
@@ -468,7 +475,7 @@ struct RowText {
 };
 constexpr RowText Rows[] = {
     {"Resume", "Returns to the game."},
-    {"Display", "Frame rate, resolution and antialiasing."},
+    {"Display", "Frame rate, resolution and effects."},
     {"Frame rate", "60 fps draws a picture between every two of the game's."},
     {"V-sync", "Waits for the TV before each picture. Off can tear."},
     {"Internal resolution", "The size the game is drawn at. Lower is faster."},
@@ -481,13 +488,13 @@ constexpr RowText Rows[] = {
     {"Debug", "Warping and measuring."},
     {"Present trace", "Records when each picture reached the TV."},
     {"Triangle culling", "Which triangles the SPUs drop before drawing."},
-    {"Water shine", "The glints on water. Off: water is simpler to draw."},
+    {"Water shine", "Dark and light patches on water. Off is faster."},
     {"Warp", "Goes to any place in the game."},
     {"Region", "The part of Hyrule."},
     {"Map", "The place to go to."},
     {"Room", "The room or area of the map."},
     {"Spawn point", "Where Link appears in the room."},
-    {"Layer", "Which version of the map: time of day or story."},
+    {"Layer", "Who and what is in the room. Only those it has."},
     {"Warp now", "Goes there straight away."},
     {"Restart game", "Back to the title screen. Unsaved progress is lost."},
     {"Exit to XMB", "Closes the game. Unsaved progress is lost."},
@@ -495,8 +502,8 @@ constexpr RowText Rows[] = {
 static_assert(sizeof(Rows) / sizeof(Rows[0]) == RowCount, "a name for each row");
 
 constexpr Row MainRows[] = {RowResume, RowDisplay, RowButtons, RowReverb, RowScreenshot, RowDebug, RowRestart, RowExit};
-constexpr Row DisplayRows[] = {RowFrameRate, RowVsync, RowInternal, RowOutput, RowAntialias, RowFps};
-constexpr Row DebugRows[] = {RowWarpPage, RowShine, RowPresentTrace, RowCulling};
+constexpr Row DisplayRows[] = {RowFrameRate, RowVsync, RowInternal, RowOutput, RowAntialias, RowShine, RowFps};
+constexpr Row DebugRows[] = {RowWarpPage, RowPresentTrace, RowCulling};
 constexpr Row WarpRows[] = {RowRegion, RowMap, RowRoom, RowPoint, RowLayer, RowWarp};
 
 enum PageId { PageMain, PageDisplay, PageDebug, PageWarp, PageCount };
@@ -829,7 +836,7 @@ void change(int dir) {
     case RowMap: mapIdx += dir; roomIdx = pointIdx = 0; break;
     case RowRoom: roomIdx += dir; pointIdx = 0; break;
     case RowPoint: pointIdx += dir; break;
-    case RowLayer: layer = std::clamp(layer + dir, MinLayer, MaxLayer); break;
+    case RowLayer: stepLayer(dir); break;
     default: return;
     }
     clampWarp();
@@ -1088,7 +1095,7 @@ extern "C" const char* ps3_menu_settings(void) {
                   ps3_opt_latesync ? "late sync, " : "", ps3_opt_mixskip == 2 ? "" : ps3_opt_mixskip == 1 ? "mixskip 1, " : "mixskip off, ",
                   ps3_opt_grass_spu ? "" : "grass on PPU, ", ps3_opt_mix_spu ? "" : "mixer on PPU, ", ps3_opt_pipeline ? "" : "RSX in step, ", ps3_opt_vtx_split ? "" : "large draws on PPU, ",
                   ps3_opt_skylast ? "" : "sky first, ", ps3_opt_scanout ? "" : "picture copied, ", ps3_opt_prepass ? "prepass, " : "", ps3_opt_cull == 2 ? "" : ps3_opt_cull ? "cull level only, " : "no culling, ",
-                  gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ", ps3_opt_shine ? "" : "WATER SHINE OFF, ");
+                  gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ", ps3_opt_shine ? "WATER SHINE ON, " : "");
     std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s, scene hold %s, Twin enabled %d ready %d wanted %d, v-sync %s, internal %up, output %up, antialiasing %s, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s, FPS counter %s",
                   ps3::warp::currentStage(), ps3::warp::currentRoom(), opts, benchMode ? "BENCH (no limiter), " : "",
                   FrameModeNames[frameMode.load()], sceneHold.load() ? "on" : "off",

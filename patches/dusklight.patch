@@ -380,6 +380,34 @@ index a4750e5d29..4a44a6bb04 100644
      void reinitGenMode();
      void reinitLighting();
      void reinitTransform();
+diff --git a/libs/JSystem/include/JSystem/J3DGraphBase/J3DTexture.h b/libs/JSystem/include/JSystem/J3DGraphBase/J3DTexture.h
+index 5b05b08bcc..fed4a33983 100644
+--- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DTexture.h
++++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DTexture.h
+@@ -39,17 +39,23 @@ public:
+             mpTlutDataPtr[i] = (u8*)(&mpRes[i]) + mpRes[i].paletteOffset;
+             loadGXTexObj(i);
+         }
++        keepArrays();
+ #endif
+     }
+ 
+     void loadGX(u16, GXTexMapID) const;
+ #if TARGET_PC
+     void loadGXTexObj(u16);
++    // The arrays are not in the heap that holds this object, and most heaps go away without a destructor being called:
++    // the arrays are noted, and freed when the heap is destroyed.
++    void keepArrays();
++    void forgetArrays();
+ #endif
+     void entryNum(u16);
+     void addResTIMG(u16, ResTIMG const*);
+     virtual ~J3DTexture(){
+ #if TARGET_PC
++        forgetArrays();
+         delete[] mpTexObj;
+         delete[] mpTlutObj;
+         delete[] mpImgDataPtr;
 diff --git a/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h b/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h
 index 9ea3fb4eb6..3bd4ab6e76 100644
 --- a/libs/JSystem/include/JSystem/JKernel/JKRAramStream.h
@@ -1641,6 +1669,86 @@ index 0f5beb9db5..b724c1cbeb 100644
      reinitGenMode();
      reinitLighting();
      reinitTransform();
+diff --git a/libs/JSystem/src/J3DGraphBase/J3DTexture.cpp b/libs/JSystem/src/J3DGraphBase/J3DTexture.cpp
+index a01e605abb..238e90e26a 100644
+--- a/libs/JSystem/src/J3DGraphBase/J3DTexture.cpp
++++ b/libs/JSystem/src/J3DGraphBase/J3DTexture.cpp
+@@ -4,6 +4,59 @@
+ #include "JSystem/J3DGraphBase/J3DTexture.h"
+ #include "JSystem/JKernel/JKRHeap.h"
+ 
++#if TARGET_PC
++#include <mutex>
++#include <unordered_map>
++
++extern void (*gJKRHeapGone)(const void* start, const void* end); // JKRHeap.cpp
++
++namespace {
++struct TextureArrays {
++    TGXTexObj* texObj;
++    GXTlutObj* tlutObj;
++    u8** imgData;
++    u8** tlutData;
++
++    void free() {
++        delete[] texObj;
++        delete[] tlutObj;
++        delete[] imgData;
++        delete[] tlutData;
++    }
++};
++std::mutex sArraysLock;
++std::unordered_map<const J3DTexture*, TextureArrays> sArrays;
++
++void heapGone(const void* start, const void* end) {
++    std::lock_guard lock(sArraysLock);
++    for (auto it = sArrays.begin(); it != sArrays.end();) {
++        if (it->first >= start && it->first < end) {
++            it->second.free();
++            it = sArrays.erase(it);
++        } else {
++            ++it;
++        }
++    }
++}
++}  // namespace
++
++void J3DTexture::keepArrays() {
++    std::lock_guard lock(sArraysLock);
++    gJKRHeapGone = heapGone;
++    const TextureArrays arrays = {mpTexObj, mpTlutObj, mpImgDataPtr, mpTlutDataPtr};
++    auto [it, added] = sArrays.try_emplace(this, arrays);
++    if (!added) {
++        it->second.free();  // of a texture that was here before, in a heap that was emptied
++        it->second = arrays;
++    }
++}
++
++void J3DTexture::forgetArrays() {
++    std::lock_guard lock(sArraysLock);
++    sArrays.erase(this);
++}
++#endif
++
+ void J3DTexture::loadGX(u16 idx, GXTexMapID texMapID) const {
+     J3D_ASSERT_RANGE(29, idx < mNum);
+ 
+@@ -84,6 +137,7 @@ void J3DTexture::entryNum(u16 num) {
+     mpRes = JKR_NEW_ARRAY(ResTIMG, num);
+     J3D_ASSERT_ALLOCMEM(83, mpRes != NULL);
+     
++    forgetArrays();
+     delete[] mpTexObj;
+     delete[] mpTlutObj;
+     delete[] mpImgDataPtr;
+@@ -92,6 +146,7 @@ void J3DTexture::entryNum(u16 num) {
+     mpTlutObj = new GXTlutObj[num]();
+     mpImgDataPtr = new u8*[num]();
+     mpTlutDataPtr = new u8*[num]();
++    keepArrays();
+ 
+     for (int i = 0; i < mNum; i++) {
+         mpRes[i].paletteOffset = 0;
 diff --git a/libs/JSystem/src/JAudio2/JASAiCtrl.cpp b/libs/JSystem/src/JAudio2/JASAiCtrl.cpp
 index dc0289ce0f..7c00cbbf07 100644
 --- a/libs/JSystem/src/JAudio2/JASAiCtrl.cpp
@@ -2121,10 +2229,23 @@ index 2f8b9a68d7..dc9a9f5769 100644
          OSMessage message;
          OSReceiveMessage(&sMessageQueue, &message, OS_MESSAGE_BLOCK);
 diff --git a/libs/JSystem/src/JKernel/JKRHeap.cpp b/libs/JSystem/src/JKernel/JKRHeap.cpp
-index 3c329e0a43..20f837ce57 100644
+index 3c329e0a43..7a5d95add1 100644
 --- a/libs/JSystem/src/JKernel/JKRHeap.cpp
 +++ b/libs/JSystem/src/JKernel/JKRHeap.cpp
-@@ -207,6 +207,10 @@ void JKRHeap::destroy() {
+@@ -203,10 +203,23 @@ JKRHeap* JKRHeap::becomeCurrentHeap() {
+     return prev;
+ }
+ 
++#if TARGET_PC
++void (*gJKRHeapGone)(const void* start, const void* end);  // J3DTexture.cpp
++#endif
++
+ void JKRHeap::destroy() {
++#if TARGET_PC
++    if (gJKRHeapGone != NULL) {
++        gJKRHeapGone(mStart, mEnd);
++    }
++#endif
      do_destroy();
  }
  
@@ -5892,7 +6013,7 @@ index 88cc1d19ba..0d27c24906 100644
  
  void renderingAmap_c::drawPath() {
 diff --git a/src/d/d_map_path.cpp b/src/d/d_map_path.cpp
-index 41d5108e32..f51ef59e49 100644
+index 41d5108e32..40e5e4f6f8 100644
 --- a/src/d/d_map_path.cpp
 +++ b/src/d/d_map_path.cpp
 @@ -3,6 +3,9 @@
@@ -5976,7 +6097,7 @@ index 41d5108e32..f51ef59e49 100644
          floor_class* floor = room->mpFloor;
  
          if (floor != NULL) {
-@@ -375,6 +400,253 @@ void dDrawPath_c::rendering(dDrawPath_c::room_class const* room) {
+@@ -375,6 +400,280 @@ void dDrawPath_c::rendering(dDrawPath_c::room_class const* room) {
      }
  }
  
@@ -6019,14 +6140,42 @@ index 41d5108e32..f51ef59e49 100644
 +};
 +constexpr int MapRooms = 96; // five passes over each visited room
 +constexpr u32 MapRoomBytes = 96 * 1024;
++constexpr u32 MapCacheBytes = 2 * 1024 * 1024; // all rooms: the PS3 has about 6 MB left for everything
 +MapRoom mapRooms[MapRooms];
 +u32 mapClock;
++
++u32 mapRoomSize(const MapRoom& r) {
++    return r.before.capacity() + r.after.capacity() + r.bytes.capacity() + r.shown.capacity() +
++           r.probes.capacity() * sizeof(MapRoom::Probe) + r.probeBytes.capacity();
++}
++
++// Makes place for `bytes` more by dropping the rooms not used for longest, but none of this frame.
++bool mapRoomPlace(u32 bytes, u32 frame) {
++    u32 held = bytes;
++    for (const MapRoom& r : mapRooms) {
++        held += mapRoomSize(r);
++    }
++    while (held > MapCacheBytes) {
++        MapRoom* oldest = nullptr;
++        for (MapRoom& r : mapRooms) {
++            if (r.room != nullptr && r.frame != frame && (oldest == nullptr || r.used < oldest->used)) {
++                oldest = &r;
++            }
++        }
++        if (oldest == nullptr) {
++            return false;
++        }
++        held -= mapRoomSize(*oldest);
++        *oldest = {};
++    }
++    return true;
++}
 +} // namespace
 +extern "C" unsigned ps3_frame_serial;
 +
 +void dDrawPath_c::ps3ForgetRooms() {
 +    for (MapRoom& r : mapRooms) {
-+        r.room = nullptr;
++        r = {}; // its memory too: the next scene's rooms take other places
 +    }
 +}
 +
@@ -6162,9 +6311,7 @@ index 41d5108e32..f51ef59e49 100644
 +    // Drawn, and kept for the next frame.
 +    ZoneScopedN("minimap: draw room");
 +    state.assign(static_cast<const u8*>(gx), static_cast<const u8*>(gx) + stateSize);
-+    e->room = nullptr;
-+    e->probes.clear();
-+    e->probeBytes.clear();
++    *e = {};
 +    {
 +        bool polySeen[256] = {};
 +        static u8 lineSeen[256][32];
@@ -6212,7 +6359,8 @@ index 41d5108e32..f51ef59e49 100644
 +    }
 +    dDrawPath_c::rendering(room);
 +    const u32 bytes = GXPs3FifoMark() - mark;
-+    if (bytes > MapRoomBytes) {
++    if (bytes > MapRoomBytes || !mapRoomPlace(mapRoomSize(*e) + bytes + 2 * stateSize + shown.size(), ps3_frame_serial)) {
++        *e = {};
 +        return; // drawn each time
 +    }
 +    const u8* at = static_cast<const u8*>(GXPs3FifoAt(mark));
@@ -6230,7 +6378,7 @@ index 41d5108e32..f51ef59e49 100644
  void dDrawPath_c::drawPath() {
      room_class* room = getFirstRoomPointer();
      while (room != NULL) {
-@@ -387,7 +659,7 @@ void dRenderingMap_c::makeResTIMG(ResTIMG* p_image, u16 width, u16 height, u8* p
+@@ -387,7 +686,7 @@ void dRenderingMap_c::makeResTIMG(ResTIMG* p_image, u16 width, u16 height, u8* p
                                    u8* p_palette, u16 param_5) const {
      p_image->format = GX_TF_C8;
      p_image->alphaEnabled = 2;
@@ -6239,7 +6387,7 @@ index 41d5108e32..f51ef59e49 100644
      const auto [rw, rh] = map_render_size_for(width, height);
      p_image->width = rw;
      p_image->height = rh;
-@@ -471,8 +743,15 @@ void dRenderingFDAmap_c::drawBack() const {
+@@ -471,8 +770,15 @@ void dRenderingFDAmap_c::drawBack() const {
      GXEnd();
  }
  
@@ -6256,7 +6404,7 @@ index 41d5108e32..f51ef59e49 100644
      const auto [rw, rh] = map_render_size_for(mTexWidth, mTexHeight);
      GXCreateFrameBuffer(rw, rh);
      // Set logical viewport dimensions
-@@ -517,7 +796,7 @@ void dRenderingFDAmap_c::preRenderingMap() {
+@@ -517,7 +823,7 @@ void dRenderingFDAmap_c::preRenderingMap() {
  
  void dRenderingFDAmap_c::postRenderingMap() {
      GXSetCopyFilter(GX_FALSE, NULL, GX_FALSE, NULL);
@@ -6265,7 +6413,7 @@ index 41d5108e32..f51ef59e49 100644
      const auto [rw, rh] = map_render_size_for(mTexWidth, mTexHeight);
      GXSetTexCopySrc(0, 0, rw, rh);
      GXSetTexCopyDst(rw, rh, GX_CTF_R8, GX_FALSE);
-@@ -527,6 +806,9 @@ void dRenderingFDAmap_c::postRenderingMap() {
+@@ -527,6 +833,9 @@ void dRenderingFDAmap_c::postRenderingMap() {
      GXSetTexCopySrc(0, 0, mTexWidth, mTexHeight);
      GXSetTexCopyDst(mTexWidth, mTexHeight, GX_CTF_R8, GX_FALSE);
      GXCopyTex(field_0x4, GX_TRUE);
@@ -6275,7 +6423,7 @@ index 41d5108e32..f51ef59e49 100644
  #endif
      GXPixModeSync();
      GXSetClipMode(GX_CLIP_ENABLE);
-@@ -565,6 +847,40 @@ void dRenderingFDAmap_c::renderingDecoration(dDrawPath_c::line_class const* p_li
+@@ -565,6 +874,40 @@ void dRenderingFDAmap_c::renderingDecoration(dDrawPath_c::line_class const* p_li
      GXSetTevColorOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
      GXSetTevAlphaIn(GX_TEVSTAGE0, GX_CA_ZERO, GX_CA_ZERO, GX_CA_ZERO, GX_CA_KONST);
      GXSetTevAlphaOp(GX_TEVSTAGE0, GX_TEV_ADD, GX_TB_ZERO, GX_CS_SCALE_1, GX_TRUE, GX_TEVPREV);
@@ -6316,7 +6464,7 @@ index 41d5108e32..f51ef59e49 100644
      GXBegin(GX_LINESTRIP, GX_VTXFMT0, 2 * (data_num - 1));
      for (int i = 0; i < data_num - 1; i++) {
          GXPosition1x16(data_p[i]);
-@@ -573,17 +889,45 @@ void dRenderingFDAmap_c::renderingDecoration(dDrawPath_c::line_class const* p_li
+@@ -573,17 +916,45 @@ void dRenderingFDAmap_c::renderingDecoration(dDrawPath_c::line_class const* p_li
          GXTexCoord2f32(0, 0);
      }
      GXEnd();

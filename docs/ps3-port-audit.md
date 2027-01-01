@@ -658,13 +658,32 @@ below it).
 - **The murk stays a draw of its own.** Ripples and heat haze read the same copy
   later, and need the murk in it. The copy no longer has the shine.
 
-SELECT → Debug → Water shine (`opt shine`) leaves the shine out, to see what it
-costs and whether it is missed. The bent picture then goes alone, not mixed
-either. The lab's `opt water 0` draws the layers apart. In RPCS3 the two look the same
-in the pond, Lakebed Temple, Goron Mines and Ordon; the time on a PS3 is not
-measured.
+**The shine is off by default** (SELECT → Display → Water shine, `opt shine`). The
+compare gives each texel all or nothing: soft enough at 448 lines, hard-edged
+patches at 1080. At the pond on a PS3 a picture takes 16.8 to 16.9 ms without it
+and 17.9 to 18.1 ms with it. Without it the bent picture goes alone, not mixed
+either. The lab's `opt water 0` draws the layers apart.
 
-Next: that time, the leaves (4.3 ms), the final pass (2 ms) and the minimap (0.7
+**Memory that ran out.** A PS3 session with many warps ended in `std::bad_alloc`
+while a screenshot was saved, with 76 KiB left in the runtime heap and 1.2 MB in
+the system. Three causes:
+
+- The minimap's kept rooms were marked free when the scene changed, but their
+  memory stayed, about 250 KB a warp in Hyrule Field. It is freed now, and all
+  rooms together take 2 MB at most (`d_map_path.cpp`).
+- `J3DTexture` has arrays outside the heap that holds it, and most heaps go away
+  without destructors: about 16 KB a warp. They are freed with the heap
+  (`J3DTexture.cpp`, `JKRHeap::destroy`).
+- A screenshot took 6 MB at once. It is written a few rows at a time, straight
+  from the picture; the game waits for it.
+
+In RPCS3, warping to Hyrule Field again and again now keeps the same amount.
+
+**Layers in the warp menu.** Only those the room has objects for
+(`ps3/warp_layers.hpp`, read from the disc): room 0 of Hyrule Field has 0, 5, 6
+and 8, and any other number loads the same empty field.
+
+Next: the last 0.3 ms at the pond, the leaves (4.3 ms), the final pass (2 ms) and the minimap (0.7
 to 0.9 ms).
 
 ## 5. Custom package artwork
