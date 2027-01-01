@@ -97,19 +97,17 @@ void gx_rsx_set_efb_scale(float sx, float sy);
 #define PS3_GAME_FRAME_H 448.0f
 
 // Dusklight lays the picture out anamorphically at 16:9 inside the 608x448 EFB.
-static const uint32_t* volatile overlay_pixels;
-static volatile uint32_t overlay_serial;
+// Lists of overlay parts, used in turn: the GP thread may still read the one before.
+static DevOverlayPart overlay_lists[4][DEV_OVERLAY_PARTS];
+static uint32_t overlay_now; // list << 8 | its parts
 
 static void describe_screen(GxRsxScreen* out)
 {
-    const uint32_t* pixels = overlay_pixels;
+    const uint32_t now = __atomic_load_n(&overlay_now, __ATOMIC_ACQUIRE);
 
     out->wide = widescreen != 0;
-    out->overlay.pixels = pixels;
-    out->overlay.w = pixels != NULL ? 960 : 0;
-    out->overlay.h = pixels != NULL ? 540 : 0;
-    out->overlay.fullscreen = true;
-    out->overlay.serial = overlay_serial;
+    out->overlay.parts = now & 0xFF;
+    out->overlay.part = (now & 0xFF) != 0 ? overlay_lists[now >> 8] : NULL;
 }
 
 static volatile int call_lists = 1;
@@ -134,10 +132,17 @@ uint32_t ps3_gx_call_list_address(const void* data, uint32_t size)
     return call_lists ? ps3_gx_data_address(data, size) : 0;
 }
 
-void ps3_gx_set_overlay(const uint32_t* pixels, uint32_t serial)
+void ps3_gx_set_overlay(const DevOverlayPart* parts, uint32_t count)
 {
-    overlay_serial = serial;
-    __atomic_store_n(&overlay_pixels, pixels, __ATOMIC_RELEASE);
+    const uint32_t list = ((overlay_now >> 8) + 1) % 4;
+
+    if (count > DEV_OVERLAY_PARTS) {
+        count = DEV_OVERLAY_PARTS;
+    }
+    if (count != 0) {
+        memcpy(overlay_lists[list], parts, count * sizeof(*parts));
+    }
+    __atomic_store_n(&overlay_now, list << 8 | count, __ATOMIC_RELEASE);
 }
 
 void ps3_gx_request_screenshot(void (*done)(const uint32_t* pixels, uint32_t w, uint32_t h, uint32_t pitch))
@@ -533,6 +538,21 @@ void ps3_perf_heartbeat(void)
                (unsigned)(presents * 10000ull * tb_ms / span / 10), (unsigned)(presents * 10000ull * tb_ms / span % 10),
                (unsigned)(frames * 10000ull * tb_ms / span / 10), (unsigned)(frames * 10000ull * tb_ms / span % 10),
                (unsigned)(max / tb_ms));
+        {
+            uint32_t o[5];
+            int i;
+
+            for (i = 0; i < 5; i++) {
+                o[i] = __atomic_exchange_n(&dev_overlay_stat[i], 0, __ATOMIC_RELAXED);
+            }
+            if (o[0] == 0) {
+                printf("perf %u: overlay: not shown\n", n);
+            } else {
+                printf("perf %u: overlay: SHOWN on %u pictures of %u, the menu on %u; %u%% of the screen, RSX %u us a picture\n", n,
+                       o[0], (unsigned)presents, o[1], (unsigned)(o[2] * 100ull / o[0] * 1000 / (dev_output_height() * dev_output_height() * 16 / 9)),
+                       o[3] != 0 ? o[4] / o[3] : 0);
+            }
+        }
         {
             extern volatile uint32_t dev_shown[5];
             static uint32_t before[4];

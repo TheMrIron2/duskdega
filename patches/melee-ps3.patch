@@ -1119,7 +1119,7 @@ index 1290155..63b4041 100644
  
  // A/B: the GP thread below the main thread (1100), so the other port threads' wakeups take the GP's hardware
 diff --git a/ps3/gx/rsxdev.h b/ps3/gx/rsxdev.h
-index 605fbf2..31ba4ce 100644
+index 605fbf2..f243ec6 100644
 --- a/ps3/gx/rsxdev.h
 +++ b/ps3/gx/rsxdev.h
 @@ -45,17 +45,22 @@ typedef struct DevTarget {
@@ -1167,7 +1167,7 @@ index 605fbf2..31ba4ce 100644
  // NULL disables the unit.
  void dev_texture(int unit, const DevTexture* t);
  // An attribute at offset (IO, or local with DEV_LOCAL); count 0 disables it.
-@@ -150,6 +160,40 @@ void dev_set_flush_hook(void (*fn)(void));
+@@ -150,20 +160,112 @@ void dev_set_flush_hook(void (*fn)(void));
  void dev_flush(void);
  // Waits until the RSX has run everything queued so far.
  void dev_finish(void);
@@ -1208,13 +1208,31 @@ index 605fbf2..31ba4ce 100644
  // The present pass's programs: position and texcoord 0 as they are, the texel as it is (the backend builds them).
  void dev_set_present_programs(const uint32_t (*vp)[4], uint32_t vp_n, uint32_t vp_inputs, uint32_t vp_outputs,
                                uint32_t fp_offset, uint32_t fp_regs, uint16_t fp_texcoords);
-@@ -159,11 +203,53 @@ typedef struct DevOverlay {
+ // A picture over the presented one, centred at a whole scale: A8R8G8B8 pixels in main memory, w a multiple of 16.
+ // The device copies them to its own memory when serial changes.
++// Or, for a wide one, only the rectangles of it that show something (Dusklight's debug overlay).
++#define DEV_OVERLAY_W 960
++#define DEV_OVERLAY_H 540
++#define DEV_OVERLAY_PARTS 12
++typedef struct DevOverlayPart {
++    const uint32_t* canvas; // DEV_OVERLAY_W x DEV_OVERLAY_H
++    uint16_t x, y, w, h;    // in the canvas
++    uint16_t to_x, to_y;    // on the screen, which is as large as the canvas
++    uint32_t serial;        // changes with the pixels
++    uint32_t opaque;        // not a bool: C and C++ callers
++} DevOverlayPart;
+ typedef struct DevOverlay {
      const uint32_t* pixels;
      uint16_t w, h;
      uint32_t serial;
 +    // Stretched over the whole display (Dusklight's debug overlay) instead of centred at a whole scale.
 +    bool fullscreen;
++    const DevOverlayPart* part; // these instead, when not NULL
++    uint32_t parts;
  } DevOverlay;
++// The overlay since the last reading (the reader sets 0): pictures with one, with an opaque part, thousands of its pixels,
++// pictures timed, their RSX time in us.
++extern volatile uint32_t dev_overlay_stat[5];
  // Shows the A8R8G8B8 rectangle at local src (w x h, pitch bytes) on the screen at 4:3 (16:9 when wide), with
  // overlay over it (NULL or no pixels: none), and flips.
 +bool dev_present_scan(uint32_t id, const DevOverlay* overlay);
@@ -1262,7 +1280,7 @@ index 605fbf2..31ba4ce 100644
  // fn runs on each vertical blank of the display, on a system thread. Call after dev_init.
  void dev_set_vblank(void (*fn)(void));
  // The flips, the RSX's GET and PUT and the fence labels, as text (step 3 diagnostics).
-@@ -182,4 +268,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
+@@ -182,4 +284,15 @@ void dev_debug_attribs(uint32_t format[16], uint32_t offset[16]);
  uint32_t dev_debug_raster(void* out, uint32_t size);
  #endif
  
@@ -1279,7 +1297,7 @@ index 605fbf2..31ba4ce 100644
 +
  #endif
 diff --git a/ps3/gx/rsxdev_cell.c b/ps3/gx/rsxdev_cell.c
-index 46d83dd..4de42cf 100644
+index 46d83dd..3cbf6c7 100644
 --- a/ps3/gx/rsxdev_cell.c
 +++ b/ps3/gx/rsxdev_cell.c
 @@ -1,8 +1,10 @@
@@ -2593,9 +2611,30 @@ index 46d83dd..4de42cf 100644
  bool dev_init(void)
  {
      host = memalign(1 << 20, HOST_SIZE);
-@@ -687,7 +1623,8 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
+@@ -652,12 +1588,12 @@ void dev_set_present_programs(const u32 (*vp)[4], u32 vp_n, u32 vp_inputs, u32 v
+ 
+ // Draws the quad of pixels x0-x1, y0-y1 of the display with texture t, through the present programs. False when
+ // the ring has no room.
+-static bool present_quad(float x0, float x1, float y0, float y1, const DevTexture* t)
++static bool present_part(float x0, float x1, float y0, float y1, float u0, float u1, float v0, float v1, const DevTexture* t)
+ {
+     typedef struct {
+         float pos[4], tc[2];
+     } Vertex;
+-    const float tu[4] = { 0, 1, 1, 0 }, tv[4] = { 0, 0, 1, 1 };
++    const float tu[4] = { u0, u1, u1, u0 }, tv[4] = { v0, v0, v1, v1 };
+     float px[4], py[4];
+     Vertex* v;
+     u32 io;
+@@ -686,35 +1622,133 @@ static bool present_quad(float x0, float x1, float y0, float y1, const DevTextur
+     return true;
  }
  
++static bool present_quad(float x0, float x1, float y0, float y1, const DevTexture* t)
++{
++    return present_part(x0, x1, y0, y1, 0.0f, 1.0f, 0.0f, 1.0f, t);
++}
++
  // Two copies in local memory, used in turn: the RSX may still read the one the last present drew.
 -#define OVERLAY_BYTES (512u * 256u * 4u)
 +// Up to a 960x544 picture (Dusklight's full-screen debug overlay); Melee's menu is 400x272.
@@ -2603,7 +2642,115 @@ index 46d83dd..4de42cf 100644
  static void* overlay_mem[2];
  static u32 overlay_off[2], overlay_serial;
  static int overlay_cur;
-@@ -704,7 +1641,7 @@ static void present_overlay(const DevOverlay* o)
+ static bool overlay_failed;
+ 
++static bool overlay_ready(void)
++{
++    int i;
++
++    if (overlay_mem[0] == NULL && !overlay_failed) {
++        for (i = 0; i < 2; i++) {
++            overlay_mem[i] = dev_local_alloc(128, OVERLAY_BYTES, &overlay_off[i]);
++            overlay_failed |= overlay_mem[i] == NULL;
++        }
++    }
++    return !overlay_failed;
++}
++
++volatile uint32_t dev_overlay_stat[5];
++#define OVERLAY_STAMP 560 // four pairs; the in-between pictures use the lower ones + 256
++
++// Only what shows something is copied and drawn, and what is opaque is not mixed: over the whole screen the RSX would read
++// and write every pixel of the picture once more.
++static void present_parts(const DevOverlayPart* part, u32 n)
++{
++    static DevOverlayPart held[2][DEV_OVERLAY_PARTS]; // what is in each copy
++    static u32 stamp;
++    static u64 stamp_old[4];
++    const float sx = (float) disp_w / DEV_OVERLAY_W, sy = (float) disp_h / DEV_OVERLAY_H;
++    const bool whole = disp_w % DEV_OVERLAY_W == 0 && disp_h % DEV_OVERLAY_H == 0;
++    DevTexture t;
++    u32 i, y, pixels = 0;
++    bool same = true;
++    u32 opaque = 0;
++    int mixed = -1;
++
++    if (n > DEV_OVERLAY_PARTS) {
++        n = DEV_OVERLAY_PARTS;
++    }
++    if (n == 0 || !overlay_ready()) {
++        return;
++    }
++    for (i = 0; i < n; i++) {
++        same &= memcmp(&held[overlay_cur][i], &part[i], sizeof(part[i])) == 0;
++    }
++    if (!same) {
++        overlay_cur ^= 1;
++        for (i = 0; i < n; i++) {
++            const DevOverlayPart* p = &part[i];
++
++            if (memcmp(&held[overlay_cur][i], p, sizeof(*p)) != 0) {
++                for (y = p->y; y < (u32) p->y + p->h; y++) {
++                    dev_write_local((u32*) overlay_mem[overlay_cur] + y * DEV_OVERLAY_W + p->x, p->canvas + y * DEV_OVERLAY_W + p->x, p->w * 4u);
++                }
++                held[overlay_cur][i] = *p;
++            }
++        }
++        // Parts may use the same pixels in turn.
++        memset(&held[overlay_cur][n], 0, (DEV_OVERLAY_PARTS - n) * sizeof(held[0][0]));
++    }
++    // The time of four pictures ago.
++    {
++        const u32 s = OVERLAY_STAMP + stamp % 4 * 2;
++        const u64 a = dev_stamp_read(s), b = dev_stamp_read(s + 1);
++
++        if (stamp >= 4 && b != stamp_old[stamp % 4] && b > a && b - a < 20000000u) {
++            __atomic_fetch_add(&dev_overlay_stat[3], 1, __ATOMIC_RELAXED);
++            __atomic_fetch_add(&dev_overlay_stat[4], (u32) ((b - a) / 1000), __ATOMIC_RELAXED);
++        }
++        stamp_old[stamp % 4] = b;
++        dev_stamp(s);
++    }
++    memset(&t, 0, sizeof(t));
++    t.offset = overlay_off[overlay_cur];
++    t.pitch = DEV_OVERLAY_W * 4;
++    t.width = DEV_OVERLAY_W;
++    t.height = DEV_OVERLAY_H;
++    t.levels = 1;
++    t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
++    t.min_filter = t.mag_filter = whole ? DEV_FILTER_NEAREST : DEV_FILTER_LINEAR;
++    for (i = 0; i < n; i++) {
++        const DevOverlayPart* p = &part[i];
++
++        if (mixed != !p->opaque) {
++            mixed = !p->opaque;
++            dev_blend(mixed, mixed ? DEV_SRC_ALPHA : GCM_ONE, mixed ? DEV_ONE_MINUS_SRC_ALPHA : GCM_ZERO, DEV_EQ_ADD);
++        }
++        present_part(p->to_x * sx, (p->to_x + p->w) * sx, p->to_y * sy, (p->to_y + p->h) * sy,
++                     (float) p->x / DEV_OVERLAY_W, (float) (p->x + p->w) / DEV_OVERLAY_W,
++                     (float) p->y / DEV_OVERLAY_H, (float) (p->y + p->h) / DEV_OVERLAY_H, &t);
++        pixels += (u32) (p->w * sx * p->h * sy);
++        opaque |= p->opaque != 0;
++    }
++    dev_blend(false, GCM_ONE, GCM_ZERO, GCM_FUNC_ADD);
++    dev_stamp(OVERLAY_STAMP + stamp++ % 4 * 2 + 1);
++    __atomic_fetch_add(&dev_overlay_stat[0], 1, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&dev_overlay_stat[1], opaque, __ATOMIC_RELAXED);
++    __atomic_fetch_add(&dev_overlay_stat[2], pixels / 1000, __ATOMIC_RELAXED);
++}
++
+ static void present_overlay(const DevOverlay* o)
+ {
+     // A whole scale: 2 at 720p, 3 at 1080p.
+     u32 scale = disp_h / 360 != 0 ? disp_h / 360 : 1, size, x0, y0;
+     DevTexture t;
+-    int i;
+ 
++    if (o != NULL && o->part != NULL) {
++        present_parts(o->part, o->parts);
++        return;
++    }
+     if (o == NULL || o->pixels == NULL || overlay_failed) {
          return;
      }
      size = (u32) o->w * o->h * 4;
@@ -2611,8 +2758,20 @@ index 46d83dd..4de42cf 100644
 +    if (size > OVERLAY_BYTES || o->w % 16 != 0 || (!o->fullscreen && (o->w * scale > disp_w || o->h * scale > disp_h))) {
          return;
      }
-     if (overlay_mem[0] == NULL) {
-@@ -728,16 +1665,223 @@ static void present_overlay(const DevOverlay* o)
+-    if (overlay_mem[0] == NULL) {
+-        for (i = 0; i < 2; i++) {
+-            overlay_mem[i] = dev_local_alloc(128, OVERLAY_BYTES, &overlay_off[i]);
+-            overlay_failed |= overlay_mem[i] == NULL;
+-        }
+-        if (overlay_failed) {
+-            return;
+-        }
++    if (!overlay_ready()) {
++        return;
+     }
+     if (o->serial != overlay_serial) {
+         overlay_cur ^= 1;
+@@ -728,16 +1762,223 @@ static void present_overlay(const DevOverlay* o)
      t.height = o->h;
      t.levels = 1;
      t.wrap_s = t.wrap_t = DEV_WRAP_CLAMP;
@@ -2837,7 +2996,7 @@ index 46d83dd..4de42cf 100644
      float tv_aspect = disp_aspect == VIDEO_ASPECT_16_9 ? 16.0f / 9.0f : 4.0f / 3.0f;
      float aspect = wide ? 16.0f / 9.0f : 4.0f / 3.0f;
      // A picture wider than the TV keeps the full width and loses height.
-@@ -751,20 +1895,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -751,20 +1992,53 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      uint64_t t0;
      int i;
  
@@ -2883,7 +3042,7 @@ index 46d83dd..4de42cf 100644
 +    if (ps3_flicker_probe > 0) {
 +        flicker_probe(direct ? to_mem : NULL, to_pitch, src_offset, src_pitch, w, h);
 +    }
-+    if (direct && (overlay == NULL || overlay->pixels == NULL) && __atomic_load_n(&capture_cb, __ATOMIC_ACQUIRE) == NULL) {
++    if (direct && (overlay == NULL || (overlay->pixels == NULL && overlay->part == NULL)) && __atomic_load_n(&capture_cb, __ATOMIC_ACQUIRE) == NULL) {
 +        // Nothing to add to the picture: the flip alone.
 +        goto flip;
 +    }
@@ -2900,7 +3059,7 @@ index 46d83dd..4de42cf 100644
      dev_depth(false, GCM_NEVER + 7, false);
      dev_blend(false, GCM_ONE, GCM_ZERO, GCM_FUNC_ADD);
      dev_alpha_test(false, 0, 0);
-@@ -783,13 +1960,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -783,13 +2057,39 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
      }
      dev_vertex_program((const u32(*)[4]) present_vp, present_vp_n, DEV_VP_SLOTS, present_vp_in, present_vp_out,
                         1);
@@ -2943,7 +3102,7 @@ index 46d83dd..4de42cf 100644
      // The flip runs gcm's state reset.
      attr_valid = false;
      flush();
-@@ -803,7 +2006,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
+@@ -803,7 +2103,9 @@ void dev_present(u32 src_offset, u32 src_pitch, u32 w, u32 h, bool wide, const D
          dev_debug_dump("display", flips_queued, disp_mem[b], disp_pitch, disp_w, disp_h);
      }
  #endif

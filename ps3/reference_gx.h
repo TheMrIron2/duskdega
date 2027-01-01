@@ -67,9 +67,10 @@ void ps3_paint_stage_set_skip(int index, int skip);
 const char* ps3_paint_stages_skipped(void);
 uint32_t ps3_gx_call_list_address(const void* data, uint32_t size);
 uint32_t ps3_gx_render_height(void);
-// Debug menu overlay: a 960x540 A8R8G8B8 picture (NULL: none) shown over the whole screen, and a screenshot
-// request; both are read by the GP thread at each present.
-void ps3_gx_set_overlay(const uint32_t* pixels, uint32_t serial);
+// Debug menu overlay: the parts of a 960x540 A8R8G8B8 canvas that show something (none: 0), and a screenshot request;
+// both are read by the GP thread at each present. The parts are copied, the canvas is not.
+struct DevOverlayPart;
+void ps3_gx_set_overlay(const struct DevOverlayPart* parts, uint32_t count);
 // The next present saves its picture: done(pixels, width, height, pitch in bytes) runs on the GP thread with the
 // shown frame (no overlay), then the pixels are freed.
 void ps3_gx_request_screenshot(void (*done)(const uint32_t* pixels, uint32_t w, uint32_t h, uint32_t pitch));

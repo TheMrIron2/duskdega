@@ -1145,10 +1145,10 @@ index 1bfb22e73e..bd39cc29be 100644
          J3DGDSetTexTlut(GXTexMapID(param_0), (param_0 << 13) + 0xf0000, GXTlutFmt(resTIMG->colorFormat));
      }
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
-index fb82b8244d..34a1c00c7b 100644
+index fb82b8244d..e316cb86f8 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
-@@ -210,8 +210,158 @@ bool J3DMatPacket::isSame(J3DMatPacket* pOther) const {
+@@ -210,8 +210,169 @@ bool J3DMatPacket::isSame(J3DMatPacket* pOther) const {
      return mMaterialID == pOther->mMaterialID && (mMaterialID & 0x80000000) == 0;
  }
  
@@ -1156,7 +1156,7 @@ index fb82b8244d..34a1c00c7b 100644
 +// Water is two layers over the same surface: the shine (materials MA09), which the picture is multiplied by, and later the
 +// bent picture (MA02), a copy of the screen that hides all below it. Where the two surfaces are the same, one draw does both,
 +// without mixing: the shine waits for the bent picture's turn, and has it as one more stage.
-+extern "C" volatile int ps3_opt_water; // rsx_backend.c
++extern "C" volatile int ps3_opt_water, ps3_opt_shine; // rsx_backend.c
 +extern "C" unsigned ps3_water_merged;
 +extern "C" unsigned ps3_frame_serial;
 +
@@ -1169,6 +1169,7 @@ index fb82b8244d..34a1c00c7b 100644
 +};
 +WaterLayer sWater[16];
 +J3DMatPacket* sBent; // while a shine is drawn with it
++bool sAlone;         // while a bent picture is drawn by itself: it hides all below it, so nothing is mixed
 +
 +bool waterFits(const J3DMatPacket* shine, const J3DMatPacket* bent) {
 +    const Vec* a0 = shine->getShapePacket()->getShape()->getMin();
@@ -1235,6 +1236,13 @@ index fb82b8244d..34a1c00c7b 100644
 +    if (l == nullptr) {
 +        return false;
 +    }
++    if (!ps3_opt_shine) {
++        sAlone = l->bent;
++        return !l->bent;
++    }
++    if (!ps3_opt_water) {
++        return false;
++    }
 +    for (WaterLayer& w : sWater) {
 +        if (w.packet == nullptr || ps3_frame_serial - w.frame > 1 || w.bent == l->bent) {
 +            continue;
@@ -1255,6 +1263,7 @@ index fb82b8244d..34a1c00c7b 100644
 +            drawn = true;
 +        }
 +    }
++    sAlone = l->bent && !drawn;
 +    return drawn;
 +}
 +} // namespace
@@ -1300,26 +1309,30 @@ index fb82b8244d..34a1c00c7b 100644
  void J3DMatPacket::draw() {
      ZoneScoped;
 +#if DUSK_PLATFORM_PS3
-+    if (ps3_opt_water && sBent == nullptr && waterTurn(this)) {
++    if (sBent == nullptr && waterTurn(this)) {
 +        return;
 +    }
++    const bool alone = sAlone;
++    sAlone = false;
 +#endif
  #if TARGET_PC 
      j3dSys.setTexture(mpTexture);
  #endif
-@@ -232,6 +382,11 @@ void J3DMatPacket::draw() {
+@@ -232,6 +393,13 @@ void J3DMatPacket::draw() {
      packet->mpModel->getVertexBuffer()->setArray();
  #endif
      packet->getShape()->loadPreDrawSetting();
 +#if DUSK_PLATFORM_PS3
 +    if (sBent != nullptr) {
 +        waterStage(sBent, packet->getShape());
++    } else if (alone) {
++        waterBP(0x803, 0x41000000);
 +    }
 +#endif
  
      while (packet != NULL) {
          if (packet->getDisplayListObj() != NULL) {
-@@ -397,9 +552,19 @@ void J3DShapePacket::draw() {
+@@ -397,9 +565,19 @@ void J3DShapePacket::draw() {
      }
  }
  

@@ -404,7 +404,7 @@ void window() {
     for (int i = 1; i <= 8; ++i) {
         frame(X0 - i, Y0 - i, W0 + 2 * i, H0 + 2 * i, fade(0x80000000, 255 - i * 28), fade(0x80000000, 255 - i * 28));
     }
-    surface(art.cracks, X0, Y0, W0, H0, 200, {0xF2191608, 0xF23B3519});
+    surface(art.cracks, X0, Y0, W0, H0, 200, {0xFF191608, 0xFF3B3519});
     for (int i = 0; i < 14; ++i) {
         frame(X0 + i, Y0 + i, W0 - 2 * i, H0 - 2 * i, fade(0xFF000000, 150 - i * 11), fade(0xFF000000, 150 - i * 11));
     }
@@ -416,7 +416,7 @@ void window() {
 
     // The dark field the lines stand on.
     fill(PanelX - 2, PanelY - 2, PanelW + 4, PanelH + 4, Ink);
-    surface(art.relief, PanelX, PanelY, PanelW, PanelH, 200, {0xF2242008, 0xF20E0C04});
+    surface(art.relief, PanelX, PanelY, PanelW, PanelH, 200, {0xFF242008, 0xFF0E0C04});
     frame(PanelX - 1, PanelY - 1, PanelW + 2, PanelH + 2, DarkGold, Gold);
 }
 
@@ -493,6 +493,9 @@ bool load(std::span<const std::uint8_t> fonts, std::span<const std::uint8_t> opt
 
 bool ready() { return art.ready; }
 
+Box windowBox() { return {X0 - 8, Y0 - 8, W0 + 16, H0 + 16}; }
+Box bodyBox() { return {X0, Y0, W0, H0}; }
+
 int textWidth(const char* s, int size) {
     int w = 0;
     for (; *s; ++s) {
@@ -513,7 +516,7 @@ void label(std::uint32_t* to, int x, int y, const char* s, std::uint32_t colour)
     letters(x, y, s, 20, colour);
 }
 
-void plate(std::uint32_t* to, const char* s) {
+Box plate(std::uint32_t* to, const char* s) {
     canvas = to;
     constexpr int Size = 40;
     const int w = textWidth(s, Size) + 60, h = Size + 28, x = (Width - w) / 2, y = (Height - h) / 2;
@@ -521,6 +524,7 @@ void plate(std::uint32_t* to, const char* s) {
     frame(x, y, w, h, Gold, DarkGold);
     frame(x + 3, y + 3, w - 6, h - 6, DarkGold, Gold);
     shadowed(x + 30, y + 14, s, Size, Cream);
+    return {x, y, w, h};
 }
 
 void page(std::uint32_t* to, const Page& page) {

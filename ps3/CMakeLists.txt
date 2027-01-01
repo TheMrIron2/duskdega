@@ -353,6 +353,8 @@ set(PS3_BUTTON_ORNAMENT "${CMAKE_CURRENT_SOURCE_DIR}/glyphs/ornament.bti")
 set_source_files_properties(button_glyphs.cpp PROPERTIES
     COMPILE_DEFINITIONS "PS3_BUTTON_GLYPH_DATA=\"${PS3_BUTTON_GLYPH_DATA}\";PS3_BUTTON_ORNAMENT=\"${PS3_BUTTON_ORNAMENT}\""
     OBJECT_DEPENDS "${PS3_BUTTON_GLYPH_DATA};${PS3_BUTTON_ORNAMENT}")
+# For the overlay's parts (rsxdev.h).
+set_source_files_properties(debug_menu.cpp PROPERTIES INCLUDE_DIRECTORIES "${MELEE_PS3_SOURCE_DIR}/ps3/gx")
 target_include_directories(dusklight_ps3_bootstrap PRIVATE "${AURORA_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}"
     "${CMAKE_CURRENT_SOURCE_DIR}/../dusklight/src"

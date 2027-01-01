@@ -15,6 +15,12 @@ struct Line {
     bool warn;
 };
 
+struct Box {
+    int x, y, w, h;
+};
+// The menu's window, and the part of it that nothing shows through.
+Box windowBox(), bodyBox();
+
 enum class Button { Cross, Circle, Dpad };
 
 struct Page {
@@ -35,6 +41,6 @@ int textWidth(const char* text, int size);
 void text(std::uint32_t* canvas, int x, int y, const char* text, int size, std::uint32_t colour);
 // A message or a counter over the game, readable without a panel.
 void label(std::uint32_t* canvas, int x, int y, const char* text, std::uint32_t colour);
-// The same in the middle of the screen, on a plate.
-void plate(std::uint32_t* canvas, const char* text);
+// The same in the middle of the screen, on a plate. Returns where.
+Box plate(std::uint32_t* canvas, const char* text);
 }

@@ -28,6 +28,9 @@
 #include "replay.hpp"
 #include "reference_gx.h"
 #include "spujob.h"
+extern "C" {
+#include "rsxdev.h"
+}
 #include "warp_bridge.hpp"
 #include <dolphin/dvd.h>
 #include "xmb_icon.hpp"
@@ -36,7 +39,7 @@ extern "C" {
 extern const char* ps3_stage_name(int id);
 unsigned ps3_mtx_selftest(unsigned n, unsigned ticks[2]);
 extern unsigned ps3_anm_check[4];
-extern volatile int ps3_opt_grass, ps3_opt_trisort, ps3_opt_copyhide, ps3_opt_water, ps3_opt_flower, ps3_opt_minimap, ps3_opt_mixer, ps3_opt_latesync, ps3_opt_mixskip, ps3_opt_grass_spu, ps3_opt_mix_spu, ps3_opt_mix_check, ps3_opt_pipeline, ps3_opt_vtx_split, ps3_opt_bloom_merge, ps3_opt_alphakill, ps3_opt_fastload, ps3_opt_jpafast, ps3_opt_ptclspu, ps3_opt_longframe, ps3_opt_mtxspu, ps3_opt_cloudtrim, ps3_opt_cloudlayer, ps3_opt_dofskip, ps3_opt_mtxvec, ps3_opt_tevlin, ps3_opt_fptest, ps3_opt_zones, ps3_opt_gxrepeat, ps3_opt_mapcache, ps3_opt_skylast, ps3_opt_gpuprof, ps3_opt_gpudraws, ps3_opt_scanout, ps3_opt_prepass, ps3_opt_zcomp, ps3_opt_cull, ps3_opt_gxbatch, ps3_opt_wholeload, ps3_opt_presentq, ps3_opt_interpcheck, ps3_opt_ind, ps3_opt_atest2, ps3_ind_dump, ps3_flicker_probe, ps3_flicker_done, ps3_opt_bakedmatch, ps3_exit_mode;
+extern volatile int ps3_opt_grass, ps3_opt_trisort, ps3_opt_copyhide, ps3_opt_water, ps3_opt_shine, ps3_opt_flower, ps3_opt_minimap, ps3_opt_mixer, ps3_opt_latesync, ps3_opt_mixskip, ps3_opt_grass_spu, ps3_opt_mix_spu, ps3_opt_mix_check, ps3_opt_pipeline, ps3_opt_vtx_split, ps3_opt_bloom_merge, ps3_opt_alphakill, ps3_opt_fastload, ps3_opt_jpafast, ps3_opt_ptclspu, ps3_opt_longframe, ps3_opt_mtxspu, ps3_opt_cloudtrim, ps3_opt_cloudlayer, ps3_opt_dofskip, ps3_opt_mtxvec, ps3_opt_tevlin, ps3_opt_fptest, ps3_opt_zones, ps3_opt_gxrepeat, ps3_opt_mapcache, ps3_opt_skylast, ps3_opt_gpuprof, ps3_opt_gpudraws, ps3_opt_scanout, ps3_opt_prepass, ps3_opt_zcomp, ps3_opt_cull, ps3_opt_gxbatch, ps3_opt_wholeload, ps3_opt_presentq, ps3_opt_interpcheck, ps3_opt_ind, ps3_opt_atest2, ps3_ind_dump, ps3_flicker_probe, ps3_flicker_done, ps3_opt_bakedmatch, ps3_exit_mode;
 extern unsigned char* ps3_flicker_buf;
 extern unsigned ps3_flicker_n;
 extern "C" volatile int dev_far_clip; // rsxdev_cell.c: the far plane cuts (1) or clamps (0)
@@ -129,16 +132,27 @@ unsigned outputHeight() { return outputWanted != 0 ? outputWanted : dev_output_h
 
 // ---- Overlay canvas ---------------------------------------------------------------------------------------------
 // 960x540 stretched over the whole screen (2x at 1080p, 4/3 at 720p). Two buffers: the GP thread may still be
-// copying the one shown last while the next is drawn.
+// copying the one shown last while the next is drawn. Only the parts that show something are copied and drawn. The menu
+// and each label have their own place and turn, so the counter does not repaint the menu.
 
 constexpr int W = 960, H = 540;
 alignas(128) uint32_t canvas[2][W * H];
-int canvasIndex = 0;
 uint32_t serial = 1;
+constexpr int LabelH = 26, LabelRows[] = {0, 28, 500}; // above and below the menu's window
+struct Label {
+    char text[96];
+    uint32_t color, serial;
+    int canvas, w;
+} labels[std::size(LabelRows)];
+struct {
+    uint32_t serial;
+    int canvas;
+    ps3::menuArt::Box plate;
+} picture;
 
 constexpr uint32_t Title = 0xFFF0C850, Text = 0xFFFFFFFF, Good = 0xFFB8E890, Warn = 0xFFFF9060;
 
-uint32_t* cur() { return canvas[canvasIndex]; }
+uint32_t* cur() { return canvas[picture.canvas]; }
 
 // ---- On-screen message ------------------------------------------------------------------------------------------
 
@@ -435,6 +449,7 @@ enum Row {
     RowDebug,
     RowPresentTrace,
     RowCulling,
+    RowShine,
     RowWarpPage,
     RowRegion,
     RowMap,
@@ -466,6 +481,7 @@ constexpr RowText Rows[] = {
     {"Debug", "Warping and measuring."},
     {"Present trace", "Records when each picture reached the TV."},
     {"Triangle culling", "Which triangles the SPUs drop before drawing."},
+    {"Water shine", "The glints on water. Off: water is simpler to draw."},
     {"Warp", "Goes to any place in the game."},
     {"Region", "The part of Hyrule."},
     {"Map", "The place to go to."},
@@ -480,7 +496,7 @@ static_assert(sizeof(Rows) / sizeof(Rows[0]) == RowCount, "a name for each row")
 
 constexpr Row MainRows[] = {RowResume, RowDisplay, RowButtons, RowReverb, RowScreenshot, RowDebug, RowRestart, RowExit};
 constexpr Row DisplayRows[] = {RowFrameRate, RowVsync, RowInternal, RowOutput, RowAntialias, RowFps};
-constexpr Row DebugRows[] = {RowWarpPage, RowPresentTrace, RowCulling};
+constexpr Row DebugRows[] = {RowWarpPage, RowShine, RowPresentTrace, RowCulling};
 constexpr Row WarpRows[] = {RowRegion, RowMap, RowRoom, RowPoint, RowLayer, RowWarp};
 
 enum PageId { PageMain, PageDisplay, PageDebug, PageWarp, PageCount };
@@ -537,7 +553,8 @@ bool benchMode = false;
 bool exitArmed = false;
 bool restartArmed = false;
 bool swallow = false; // after closing: the game gets no input until every button is up
-bool dirty = true;
+bool dirty = true;        // the menu or what is shown
+bool counterDirty = false; // the frame rate alone
 u16 held1 = 0, held2 = 0;
 uint64_t repeatAt = 0;
 
@@ -573,6 +590,7 @@ void rowValue(int r, char* out, size_t size) {
                       traceGpuProfile ? "Flips + GPU" : "Flips only");
         break;
     case RowCulling: std::snprintf(out, size, "%s", ps3_opt_cull == 2 ? "All cached lists" : ps3_opt_cull == 1 ? "Level only" : "Off"); break;
+    case RowShine: std::snprintf(out, size, "%s", ps3_opt_shine ? "On" : "Off"); break;
     case RowReverb: std::snprintf(out, size, "%s", ps3::warp::reverb() ? "On" : "Off"); break;
     case RowRegion: std::snprintf(out, size, "%s", regionName(regionIdx)); break;
     case RowMap: std::snprintf(out, size, "%s", mapName(regionIdx, mapIdx)); break;
@@ -646,34 +664,97 @@ void drawMenu() {
                                values[cursors[page]][0] != 0 && !tracing, acts});
 }
 
-void redraw() {
+void addPart(DevOverlayPart* parts, uint32_t& count, int from, ps3::menuArt::Box box, int toX, int toY, uint32_t version,
+             bool opaque) {
+    DevOverlayPart part{}; // compared as bytes
+    part.canvas = canvas[from];
+    part.x = box.x;
+    part.y = box.y;
+    part.w = box.w;
+    part.h = box.h;
+    part.to_x = toX;
+    part.to_y = toY;
+    part.serial = version;
+    part.opaque = opaque;
+    std::memcpy(&parts[count++], &part, sizeof(part));
+}
+
+// A line of text in its own row of the canvas, painted when it changes.
+void addLabel(DevOverlayPart* parts, uint32_t& count, int which, int y, const char* text, uint32_t color) {
+    Label& l = labels[which];
+    const int row = LabelRows[which];
+    if (l.serial == 0 || l.color != color || std::strcmp(l.text, text) != 0) {
+        std::snprintf(l.text, sizeof(l.text), "%s", text);
+        l.color = color;
+        l.canvas ^= 1;
+        l.serial = ++serial;
+        l.w = std::min((ps3::menuArt::textWidth(l.text, 20) + 8 + 15) & ~15, W - 16);
+        std::memset(&canvas[l.canvas][row * W], 0, LabelH * W * sizeof(uint32_t));
+        ps3::menuArt::label(canvas[l.canvas], 4, row + 1, l.text, color);
+    }
+    addPart(parts, count, l.canvas, {0, row, l.w, LabelH}, 12, y - 1, l.serial, false);
+}
+
+// paint: the menu or the plate changed, not only a label.
+void redraw(bool paint) {
     using namespace ps3;
+    static bool said;
     const bool message = messageUntil > nowUs();
     const bool center = centerUntil > nowUs();
+    DevOverlayPart parts[DEV_OVERLAY_PARTS];
+    uint32_t count = 0;
     if (!menuOpen && !showFps && !message && !testActive && !center) {
-        ps3_gx_set_overlay(nullptr, serial);
+        ps3_gx_set_overlay(nullptr, 0);
+        said = false;
         return;
     }
     loadArt();
-    canvasIndex ^= 1;
-    std::memset(cur(), 0, sizeof(canvas[0]));
-    if (menuOpen) {
-        drawMenu();
+    if (menuOpen || center) {
+        const menuArt::Box box = menuArt::windowBox(), body = menuArt::bodyBox();
+        if (paint || picture.serial == 0) {
+            const uint64_t start = nowUs();
+            picture.canvas ^= 1;
+            picture.serial = ++serial;
+            std::memset(cur() + box.y * W, 0, box.h * W * sizeof(uint32_t));
+            if (menuOpen) {
+                drawMenu();
+            }
+            if (center) {
+                picture.plate = menuArt::plate(cur(), centerText);
+            }
+            if (menuOpen && !said) {
+                said = true;
+                menuLog("menu painted in %u us", static_cast<unsigned>(nowUs() - start));
+            }
+        }
+        if (menuOpen) {
+            const auto add = [&](menuArt::Box b, bool opaque) {
+                addPart(parts, count, picture.canvas, b, b.x, b.y, picture.serial, opaque);
+            };
+            const int below = body.y + body.h, beside = body.x + body.w;
+            add(body, true);
+            // Its shadow.
+            add({box.x, box.y, box.w, body.y - box.y}, false);
+            add({box.x, below, box.w, box.y + box.h - below}, false);
+            add({box.x, body.y, body.x - box.x, body.h}, false);
+            add({beside, body.y, box.x + box.w - beside, body.h}, false);
+        }
+        if (center) {
+            const menuArt::Box p = picture.plate;
+            addPart(parts, count, picture.canvas, p, p.x, p.y, picture.serial, false);
+        }
     }
     if (showFps) {
-        menuArt::label(cur(), 16, 8, fpsText, Good);
+        addLabel(parts, count, 0, 8, fpsText, Good);
+    }
+    if (testActive) {
+        addLabel(parts, count, 1, 56, progressText, Title);
     }
     if (message) {
         // Below the menu's window while it is open.
-        menuArt::label(cur(), 16, menuOpen ? 500 : showFps ? 32 : 8, messageText, messageColor.load());
+        addLabel(parts, count, 2, menuOpen ? 500 : showFps ? 32 : 8, messageText, messageColor.load());
     }
-    if (testActive) {
-        menuArt::label(cur(), 16, 56, progressText, Title);
-    }
-    if (center) {
-        menuArt::plate(cur(), centerText);
-    }
-    ps3_gx_set_overlay(cur(), ++serial);
+    ps3_gx_set_overlay(parts, count);
 }
 
 void logChange(Row r) {
@@ -741,6 +822,7 @@ void change(int dir) {
         }
         traceGpuProfile = !traceGpuProfile;
         break;
+    case RowShine: ps3_opt_shine = !ps3_opt_shine; break;
     case RowReverb: ps3::warp::setReverb(!ps3::warp::reverb()); break;
     case RowCulling: ps3_opt_cull = (ps3_opt_cull + dir + 3) % 3; break;
     case RowRegion: regionIdx += dir; mapIdx = roomIdx = pointIdx = 0; break;
@@ -1001,13 +1083,13 @@ extern "C" unsigned ps3_frame_interval(void) {
 extern "C" const char* ps3_menu_settings(void) {
     static char line[840];
     static char opts[256];
-    std::snprintf(opts, sizeof(opts), "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s", ps3_opt_grass ? "" : "grass off, ", ps3_opt_flower ? "" : "flower off, ",
+    std::snprintf(opts, sizeof(opts), "%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s", ps3_opt_grass ? "" : "grass off, ", ps3_opt_flower ? "" : "flower off, ",
                   ps3_opt_minimap ? "" : "minimap off, ", ps3_opt_mixer ? "" : "mixer off, ",
                   ps3_opt_latesync ? "late sync, " : "", ps3_opt_mixskip == 2 ? "" : ps3_opt_mixskip == 1 ? "mixskip 1, " : "mixskip off, ",
                   ps3_opt_grass_spu ? "" : "grass on PPU, ", ps3_opt_mix_spu ? "" : "mixer on PPU, ", ps3_opt_pipeline ? "" : "RSX in step, ", ps3_opt_vtx_split ? "" : "large draws on PPU, ",
                   ps3_opt_skylast ? "" : "sky first, ", ps3_opt_scanout ? "" : "picture copied, ", ps3_opt_prepass ? "prepass, " : "", ps3_opt_cull == 2 ? "" : ps3_opt_cull ? "cull level only, " : "no culling, ",
-                  gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ");
-    std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s, scene hold %s, Twin enabled %d ready %d wanted %d, v-sync %s, internal %up, output %up, antialiasing %s, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s",
+                  gx_rsx_fp_simple() ? "" : "full TEV programs, ", ps3_opt_gxbatch ? "" : "GP woken every list, ", ps3_opt_shine ? "" : "WATER SHINE OFF, ");
+    std::snprintf(line, sizeof(line), "stage %s room %d, %s%sframe rate %s, scene hold %s, Twin enabled %d ready %d wanted %d, v-sync %s, internal %up, output %up, antialiasing %s, DL cache %s, EFB copies %s, FP optimizer %s, EFB %s, textures %s, zcull %s, tex cache %s, skipped stages: %s, reverb %s, menu %s, FPS counter %s",
                   ps3::warp::currentStage(), ps3::warp::currentRoom(), opts, benchMode ? "BENCH (no limiter), " : "",
                   FrameModeNames[frameMode.load()], sceneHold.load() ? "on" : "off",
                   ps3_opt_twin != 0, ps3_twin_ready != 0, ps3_twin_wanted != 0,
@@ -1017,7 +1099,7 @@ extern "C" const char* ps3_menu_settings(void) {
                   dev_zcull() ? "on" : "off", dev_tex_flush_always() ? "flush every bind" : "flush on change",
                   ps3_paint_stages_skipped(),
                   ps3::warp::reverb() ? "on" : "off",
-                  menuOpen ? "open" : "closed");
+                  menuOpen ? "open" : "closed", showFps ? "on" : "off");
     return line;
 }
 
@@ -1275,6 +1357,7 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "ownseg")) ps3_opt_ownseg = n1;
         else if (!std::strcmp(a, "copyhide")) ps3_opt_copyhide = n1;
         else if (!std::strcmp(a, "water")) ps3_opt_water = n1;
+        else if (!std::strcmp(a, "shine")) ps3_opt_shine = n1;
         else if (!std::strcmp(a, "longframe")) ps3_opt_longframe = n1;
         else if (!std::strcmp(a, "mtxspu")) ps3_opt_mtxspu = n1;
         else if (!std::strcmp(a, "cloudtrim")) ps3_opt_cloudtrim = n1;
@@ -1495,9 +1578,7 @@ void frame() {
         std::snprintf(fpsText, sizeof(fpsText), "%u.%u FPS", tenths / 10, tenths % 10);
         fpsFrames = 0;
         fpsSince = now;
-        if (showFps) {
-            dirty = true;
-        }
+        counterDirty = showFps;
     }
     if (outputWanted != 0 && dev_output_height() == outputWanted) {
         menuLog("output resolution now %up", outputWanted);
@@ -1514,9 +1595,9 @@ void frame() {
         messageUntil = 0;
         dirty = true;
     }
-    if (dirty) {
-        dirty = false;
-        redraw();
+    if (dirty || counterDirty) {
+        redraw(dirty);
+        dirty = counterDirty = false;
     }
 }
 

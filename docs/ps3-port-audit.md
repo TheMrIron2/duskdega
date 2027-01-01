@@ -658,7 +658,9 @@ below it).
 - **The murk stays a draw of its own.** Ripples and heat haze read the same copy
   later, and need the murk in it. The copy no longer has the shine.
 
-The lab's `opt water 0` draws the layers apart. In RPCS3 the two look the same
+SELECT → Debug → Water shine (`opt shine`) leaves the shine out, to see what it
+costs and whether it is missed. The bent picture then goes alone, not mixed
+either. The lab's `opt water 0` draws the layers apart. In RPCS3 the two look the same
 in the pond, Lakebed Temple, Goron Mines and Ordon; the time on a PS3 is not
 measured.
 
@@ -692,3 +694,16 @@ Both are read once, when the overlay first shows something. Without them it
 falls back to plain fills and the Terminus font. The game's own `shot` leaves
 the overlay out. Use the `window:` step of `tools/rpcs3.py` to see it.
 
+The overlay used to be one picture over the whole screen: the RSX mixed all of
+its two million pixels into every picture shown, even for the FPS counter alone,
+and each new frame rate painted and copied the whole canvas again. Now:
+
+- Only the parts that show something are copied and drawn: the counter is under
+  1% of the screen, the menu half of it.
+- The menu's window is opaque, so only its shadow is mixed.
+- The counter and the messages change without repainting the menu.
+
+Each block of the log says `overlay: not shown`, or on how many pictures it was,
+the menu on how many, how much of the screen it covered and its RSX time. That
+time is not in "RSX pictures timed", nor in what antialiasing and effects adapt
+to, but it does count against 60 fps. RPCS3's value for it means nothing.
