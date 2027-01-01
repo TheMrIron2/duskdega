@@ -296,8 +296,15 @@ int job_ptcl(uint32_t job_ea, int prefetch)
             bank ^= 1;
             pending = node_at(node_buf[bank], next, 1);
         }
+        float size = 1.0f;
+
         if ((nw[N_STATUS] & 8) == 0 && place(n, nw, node_ea, m) &&
-            !(g.thin != 0.0f && thin_drop(node_ea / NODE_BYTES, -m[2][3], g.thin, PTCL_KEPT))) {
+            (g.thin == 0.0f || (size = haze_size(node_ea / NODE_BYTES, -m[2][3], g.thin)) != 0.0f)) {
+            if (size != 1.0f) {
+                for (i = 0; i < 9; i++) {
+                    m[i / 3][i % 3] *= size;
+                }
+            }
             if (g.clr0) {
                 clr0 = tint(g.prm_from_ptcl ? nw[(0x8 + 0x8C) / 4] : g.prm, g.global_prm);
                 if (g.prm_anm) {

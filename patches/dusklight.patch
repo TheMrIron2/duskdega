@@ -2112,7 +2112,7 @@ index 0dcaa3b..eb2e48e 100644
      JSULink<JPABaseEmitter>* pNext = NULL;
      for (JSULink<JPABaseEmitter>* pLink = pEmtrUseList[group_id].getFirst();
 diff --git a/libs/JSystem/src/JParticle/JPAResource.cpp b/libs/JSystem/src/JParticle/JPAResource.cpp
-index aaddb1ae5f..f31d93813c 100644
+index aaddb1ae5f..eca0cac893 100644
 --- a/libs/JSystem/src/JParticle/JPAResource.cpp
 +++ b/libs/JSystem/src/JParticle/JPAResource.cpp
 @@ -16,9 +16,17 @@
@@ -2152,7 +2152,7 @@ index aaddb1ae5f..f31d93813c 100644
              // JPASetPointSize, JPASetLineWidth
              return;
          }
-@@ -1001,6 +1010,219 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
+@@ -1001,6 +1010,234 @@ static void batch_restore_gx(JPAEmitterWorkData* work, bool changedTev, bool cha
      }
  }
  
@@ -2165,17 +2165,32 @@ index aaddb1ae5f..f31d93813c 100644
 +extern "C" volatile int ps3_opt_ptclspu;
 +extern "C" volatile float ps3_load_haze; // rsx_backend.c
 +
-+// While the RSX is behind, sprites that bend the picture are left out from this distance on, the farthest first (thin_drop).
++// While the RSX is behind, sprites that bend the picture shrink from this distance on, and then go (haze_size).
 +static float haze_thin(const JPAResource* res) {
 +    return res->getEts() != nullptr && res->getEts()->isUseIndirect() ? ps3_load_haze : 0.0f;
 +}
 +
-+static bool haze_gone(const JPAEmitterWorkData* work, const JPANode<JPABaseParticle>* node, float thin) {
++// 0: the sprite is not drawn.
++static float haze_scale(const JPAEmitterWorkData* work, const JPANode<JPABaseParticle>* node, float thin) {
 +    const auto& cam = work->mPosCamMtx[2];
 +    const auto& at = node->mData.mPosition;
-+    return thin != 0.0f && thin_drop(static_cast<u32>(reinterpret_cast<uintptr_t>(node) / sizeof(*node)),
-+                                     -(cam[0] * at.x + cam[1] * at.y + cam[2] * at.z + cam[3]), thin, PTCL_KEPT);
++    return thin == 0.0f ? 1.0f : haze_size(static_cast<u32>(reinterpret_cast<uintptr_t>(node) / sizeof(*node)),
++                                           -(cam[0] * at.x + cam[1] * at.y + cam[2] * at.z + cam[3]), thin);
 +}
++
++// A sprite's size while it is drawn.
++struct HazeScale {
++    JPABaseParticle* const ptcl;
++    const f32 x, y;
++    HazeScale(JPABaseParticle* p, float s) : ptcl(p), x(p->mParticleScaleX), y(p->mParticleScaleY) {
++        p->mParticleScaleX = x * s;
++        p->mParticleScaleY = y * s;
++    }
++    ~HazeScale() {
++        ptcl->mParticleScaleX = x;
++        ptcl->mParticleScaleY = y;
++    }
++};
 +volatile int ps3_opt_ptclspu = 1; // lab: 0 on the main thread, 2 both, compared
 +
 +static_assert(sizeof(PtclJob) == 512);
@@ -2372,7 +2387,7 @@ index aaddb1ae5f..f31d93813c 100644
  static bool draw_particle_batch(JPAEmitterWorkData* work) {
      ZoneScoped;
  
-@@ -1039,6 +1261,57 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
+@@ -1039,6 +1276,59 @@ static bool draw_particle_batch(JPAEmitterWorkData* work) {
      JPANode<JPABaseParticle>* node = fwdAhead ? work->mpEmtr->mAlivePtclBase.getLast() :
                                                  work->mpEmtr->mAlivePtclBase.getFirst();
  
@@ -2405,10 +2420,12 @@ index aaddb1ae5f..f31d93813c 100644
 +            __builtin_prefetch(following != nullptr ? following->getObject() : nullptr);
 +            work->mpCurNode = node;
 +            ctx.age = particle->mAge;
-+            if (haze_gone(work, node, thin)) {
++            const float size = haze_scale(work, node, thin);
++            if (size == 0.0f) {
 +                node = following;
 +                continue;
 +            }
++            const HazeScale scaled(particle, size);
 +            for (int i = res->mpDrawParticleFuncListNum - 1; i >= 0; i--) {
 +                (*res->mpDrawParticleFuncList[i])(work, particle, &ctx);
 +            }
@@ -2430,7 +2447,7 @@ index aaddb1ae5f..f31d93813c 100644
      GXBegin(GX_QUADS, GX_VTXFMT1, GX_AUTO);
      while (node != work->mpEmtr->mAlivePtclBase.getEnd()) {
          work->mpCurNode = node;
-@@ -1101,11 +1374,19 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
+@@ -1101,14 +1391,26 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
  
      ParticleDrawCtx ctx{}; // immediate mode
  #endif
@@ -2443,25 +2460,39 @@ index aaddb1ae5f..f31d93813c 100644
          for (; node != work->mpEmtr->mAlivePtclBase.getEnd(); node = node->getPrev()) {
              work->mpCurNode = node;
 +#if DUSK_PLATFORM_PS3
-+            if (haze_gone(work, node, thin)) {
++            const float size = haze_scale(work, node, thin);
++            if (size == 0.0f) {
 +                continue;
 +            }
 +#endif
  #if TARGET_PC
              JPABaseParticle scratch;
              JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
-@@ -1120,6 +1401,11 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
++#if DUSK_PLATFORM_PS3
++            const HazeScale scaled(particle, size);
++#endif
+ #endif
+             if (mpDrawParticleFuncList != NULL) {
+                 for (int i = mpDrawParticleFuncListNum - 1; i >= 0; i--) {
+@@ -1120,9 +1422,18 @@ void JPAResource::drawP(JPAEmitterWorkData* work) {
          JPANode<JPABaseParticle>* node = work->mpEmtr->mAlivePtclBase.getFirst();
          for (; node != work->mpEmtr->mAlivePtclBase.getEnd(); node = node->getNext()) {
              work->mpCurNode = node;
 +#if DUSK_PLATFORM_PS3
-+            if (haze_gone(work, node, thin)) {
++            const float size = haze_scale(work, node, thin);
++            if (size == 0.0f) {
 +                continue;
 +            }
 +#endif
  #if TARGET_PC
              JPABaseParticle scratch;
              JPABaseParticle* particle = dusk::interp::particle::present(node->getObject(), scratch, ctx.age);
++#if DUSK_PLATFORM_PS3
++            const HazeScale scaled(particle, size);
++#endif
+ #endif
+             if (mpDrawParticleFuncList != NULL) {
+                 for (int i = mpDrawParticleFuncListNum - 1; i >= 0; i--) {
 diff --git a/libs/JSystem/src/JUtility/JUTException.cpp b/libs/JSystem/src/JUtility/JUTException.cpp
 index 9e00bce..addd5c9 100644
 --- a/libs/JSystem/src/JUtility/JUTException.cpp

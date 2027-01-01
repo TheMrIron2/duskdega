@@ -10,7 +10,7 @@
 typedef vec_float4 V;
 typedef vec_uchar16 B;
 
-#define POS_CHUNK 512
+#define POS_CHUNK 256
 #define IDX_CHUNK 8160 // whole triangles, a multiple of 16 bytes
 
 static CullJob c __attribute__((aligned(128)));
@@ -18,6 +18,7 @@ static CullJob c __attribute__((aligned(128)));
 #define SEEN_TRIS 65536
 typedef struct Room {
     V pos[POS_CHUNK];
+    V leaf[POS_CHUNK]; // the middle of each vertex's leaf, and its size times its limit
     V clip[CULL_MAX_VERTS]; // x, y, w, -
     uint16_t idx[IDX_CHUNK] __attribute__((aligned(128)));
     uint16_t out[IDX_CHUNK + 8] __attribute__((aligned(128)));
@@ -58,11 +59,6 @@ static const uint16_t* by_distance(Room* room, uint32_t n)
     return ordered;
 }
 
-static inline V spu_sqrt_est(V v)
-{
-    return spu_mul(v, spu_rsqrte(v));
-}
-
 static inline V splat(V v, int i)
 {
     static const B s[3] = { { 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3, 0, 1, 2, 3 },
@@ -70,6 +66,40 @@ static inline V splat(V v, int i)
                             { 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11, 8, 9, 10, 11 } };
 
     return spu_shuffle(v, v, s[i]);
+}
+
+// Makes leaves far away for their size smaller, towards their middles. c0 to c3: the columns of model to clip for the
+// picture the job is for. The ones that are gone are marked in code as if behind a sixth plane.
+static void shrink(Room* room, uint32_t n, uint8_t* code, const V col[4], int write)
+{
+    const V unproj = { c.unproj[0], c.unproj[1], 1.0f, 0.0f }, thin = spu_splats(c.thin);
+    const V end = spu_splats(THIN_END), rate = spu_splats(1.0f / (THIN_END - 1.0f));
+    const V one = spu_splats(1.0f), zero = spu_splats(0.0f), least = spu_splats(0.04f);
+    const V scale = { c.leaf_scale, c.leaf_scale, c.leaf_scale, 0.0f }, w1 = { 0.0f, 0.0f, 0.0f, 1.0f };
+    uint32_t i;
+
+    for (i = 0; i < n; i++) {
+        const V mid = room->leaf[i];
+        V q = spu_madd(splat(mid, 0), col[0], spu_madd(splat(mid, 1), col[1], spu_madd(splat(mid, 2), col[2], col[3])));
+        V limit = spu_mul(spu_promote(spu_extract(mid, 3), 0), thin), far, s;
+        vec_uint4 gone;
+
+        q = spu_mul(q, unproj);
+        q = spu_mul(q, q);
+        far = spu_add(spu_add(q, splat(q, 1)), splat(q, 2));
+        far = spu_mul(far, spu_rsqrte(far));
+        s = spu_mul(spu_nmsub(far, spu_re(limit), end), rate);
+        s = spu_sel(s, one, spu_cmpgt(s, one));
+        // limit 0: the leaf stays
+        s = spu_sel(s, one, spu_cmpeq(limit, zero));
+        gone = spu_cmpgt(least, s);
+        code[i] |= (uint8_t) (spu_extract(gone, 0) & 0x20);
+        if (write) {
+            const V p = spu_madd(spu_sub(room->pos[i], mid), splat(s, 0), mid);
+
+            room->pos[i] = spu_madd(p, scale, w1);
+        }
+    }
 }
 
 int job_cull(uint32_t ea)
@@ -80,7 +110,7 @@ int job_cull(uint32_t ea)
     const V absmask = (V) spu_splats(0x7FFFFFFFu), margin = spu_splats(1.002f), neg = (V) spu_splats(0x80000000u);
     const V tol = spu_splats(1e-5f);
     uint32_t v, i, n, done, written = 0, fill = 0, pass, last;
-    V c0, c1, c2, c3, face;
+    V c0, c1, c2, c3, face, col[4];
     Room* const room = (Room*) job_scratch;
     V* const pos = room->pos;
     V* const clip = room->clip;
@@ -100,8 +130,7 @@ int job_cull(uint32_t ea)
     }
     face = spu_splats(c.face);
     for (pass = 0; pass <= last; pass++) {
-    uint32_t tri = 0, card_end = 0;
-    int gone = 0; // the leaf the triangle is of
+    uint32_t tri = 0;
 
     if (pass == 1) {
         memcpy(c.m, c.m2, sizeof(c.m));
@@ -111,6 +140,12 @@ int job_cull(uint32_t ea)
     c1 = (V) { c.m[0][1], c.m[1][1], c.m[2][1], 0 };
     c2 = (V) { c.m[0][2], c.m[1][2], c.m[2][2], 0 };
     c3 = (V) { c.m[0][3], c.m[1][3], c.m[2][3], 0 };
+    if (pass == 0) {
+        col[0] = c0;
+        col[1] = c1;
+        col[2] = c2;
+        col[3] = c3;
+    }
     for (v = 0; v < c.nverts; v += n) {
         n = c.nverts - v < POS_CHUNK ? c.nverts - v : POS_CHUNK;
         job_get(pos, c.pos_ea + v * 16, n * 16);
@@ -124,6 +159,13 @@ int job_cull(uint32_t ea)
             // Outside the right, top, left, bottom plane; behind the eye.
             code[v + i] = (uint8_t) (spu_extract(spu_gather(spu_cmpgt(ab, spu_mul(w, margin))), 0) |
                                      (spu_extract(spu_gather(spu_cmpgt(spu_splats(0.0f), w)), 0) & 1) << 4);
+        }
+        if (c.thin != 0.0f) {
+            job_get(room->leaf, c.leaf_ea + v * 16, n * 16);
+            shrink(room, n, code + v, col, pass == last);
+            if (pass == last) {
+                job_put(pos, c.leaf_out_ea + v * 16, n * 16);
+            }
         }
     }
     for (done = 0; done < c.nidx; done += n) {
@@ -145,22 +187,6 @@ int job_cull(uint32_t ea)
             keep = (code[la] & code[lb] & code[lc]) == 0;
             keep &= ia != ib && ib != ic && ia != ic;
             keep &= ~spu_extract(spu_gather(spu_cmpgt(spu_mul(t, face), spu_mul(s, tol))), 0) >> 3;
-            if (c.thin != 0.0f && pass == last) {
-                // Each strip has vertices of its own, one after the other: a new leaf starts behind all before it.
-                const uint32_t low = ia < ib ? ia : ib, high = ia > ib ? ia : ib;
-
-                if ((low < ic ? low : ic) >= card_end) {
-                    const V scale = { c.unproj[0], c.unproj[1], 1.0f, 0.0f };
-                    const V e = spu_mul(spu_sub(a, b), scale), f = spu_mul(spu_sub(b, d), scale);
-                    const V ee = spu_mul(e, e), ff = spu_mul(f, f);
-                    const float se = spu_extract(ee, 0) + spu_extract(ee, 1) + spu_extract(ee, 2);
-                    const float sf = spu_extract(ff, 0) + spu_extract(ff, 1) + spu_extract(ff, 2);
-                    const float size = spu_extract(spu_sqrt_est(spu_promote(se > sf ? se : sf, 0)), 0);
-
-                    gone = size > 0.0f && thin_drop(low < ic ? low : ic, spu_extract(a, 2), c.thin * size, LEAF_KEPT);
-                }
-                card_end = (high > ic ? high : ic) + 1 > card_end ? (high > ic ? high : ic) + 1 : card_end;
-            }
             if (pass != last) {
                 seen[tri >> 3] |= (uint8_t) ((keep & 1) << (tri & 7));
                 continue;
@@ -168,7 +194,6 @@ int job_cull(uint32_t ea)
             if (last) {
                 keep |= seen[tri >> 3] >> (tri & 7);
             }
-            keep &= ~(uint32_t) gone;
             if (c.sort) {
                 // The nearest corner's w: its exponent and two more bits.
                 V near = spu_sel(a, b, spu_cmpgt(a, b));

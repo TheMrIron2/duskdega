@@ -252,26 +252,19 @@ static struct {
     float ratio;             // four samples' time to two's, as measured at the changes
     u32 frames, over, most, changes[2], on4; uint64_t sum; // for the log
 } load = { .samples = 2, .need = 60, .since = 300, .ratio = 1.3f };
-// What each level of load leaves out, the least visible first: leaves and heat haze far away, then nearer; then also
-// anisotropy; then the blur behind a target.
-#define LOAD_LEVELS 4
-#define LOAD_ANISO 3
-#define LOAD_BLUR 4
+// Load. Leaves and heat haze far away shrink first, as much as it takes and slowly enough not to be seen doing it
+// (load_thin). If a picture still takes longer, level 1: less anisotropy; 2: no blur behind a target.
+#define LOAD_LEVELS 2
 static const struct {
     u32 most, back; // us a picture: over it the next level follows, under it the one before returns
-    float leaf;     // leaves go from a distance of so many times their size
-    float haze;     // the sprites that bend the picture go from this distance (4 to 5 ms at 1080p, all of them)
-} load_cuts[LOAD_LEVELS + 1] = {
-    { 14000, 13000, 64.0f, 32000.0f }, // nothing goes
-    { 14000, 13000, 24.0f, 8000.0f },
-    { 14600, 13000, 12.0f, 4000.0f },
-    { 15400, 13300, 8.0f, 2000.0f },
-    { ~0u, 13600, 6.0f, 1000.0f },
-};
-volatile int ps3_load_level;       // for the game's thread: 1 from LOAD_ANISO on, 2 from LOAD_BLUR on
-volatile float ps3_load_haze;      // the same: 0 or load_cuts' haze on its way from one level to the next
-static float load_leaf, load_leaf_now = 64.0f, load_haze_now = 32000.0f;
-volatile int ps3_opt_thin = -1;    // lab: a level's leaves and haze whatever the load is, or -1
+} load_cuts[LOAD_LEVELS + 1] = { { 14600, 13000 }, { 15400, 13300 }, { ~0u, 13600 } };
+#define THIN_FROM 14000 // over it they shrink more, under the other they grow back
+#define THIN_BACK 13000
+volatile int ps3_load_level;    // for the game's thread
+volatile float ps3_load_haze;   // the same: 0, or from where on the sprites that bend the picture shrink
+static float load_thin;         // 0 (nothing) to 1
+static float load_leaf;         // 0, or from how many times their size on the leaves shrink
+volatile int ps3_opt_thin = -1; // lab: load_thin in quarters whatever the load is, or -1
 volatile int ps3_opt_loadadd;      // lab: us more than measured
 static u32 pace_level;             // the recording's level
 #define TILE_AA_COLOR (DEV_SCAN_BUFS + 2)
@@ -3548,7 +3541,7 @@ static int draw_aniso(const GpState* s)
     const bool cut = ((at >> 16) & 7) != 7 || ((at >> 19) & 7) != 7;
 
     // Under load the game's own for those, and SOFT_ANISO for the rest.
-    if (load.level >= LOAD_ANISO && ps3_opt_aniso > SOFT_ANISO) {
+    if (load.level != 0 && ps3_opt_aniso > SOFT_ANISO) {
         return soft || cut ? 1 : SOFT_ANISO;
     }
     return soft && ps3_opt_aniso > SOFT_ANISO ? SOFT_ANISO : ps3_opt_aniso;
@@ -4690,6 +4683,8 @@ typedef struct VcEntry {
     // Its positions and indices in main memory, for the culling SPU (0: none), good while cull_gen is the arena's;
     // and the culled index list of the last draw, for the same matrices in the same frame.
     u32 cull_pos, cull_idx, cull_gen;
+    u32 leaf_pos; // CullJob's leaf_ea, when the list may be foliage
+    u32 leaf_io;  // the vertices' places for this draw, when they are not the list's own
     // The parts one culling job each takes: where a part's indices end, its vertices from .. to.
     struct { u32 idx_end, from, to; } cull_part[CULL_PARTS];
     u32 cull_parts;
@@ -4810,10 +4805,54 @@ static bool cull_split(VcEntry* e, const u16* idx)
     return true;
 }
 
+// The middle of one leaf, and its size times its limit, for each of its vertices.
+static void leaf_put(const float* pos, u32 from, u32 to, float* out)
+{
+    float mid[3] = { 0.0f, 0.0f, 0.0f }, most = 0.0f;
+    u32 i, k;
+
+    for (i = from; i < to; i++) {
+        for (k = 0; k < 3; k++) {
+            mid[k] += pos[4 * i + k] / (float) (to - from);
+        }
+    }
+    for (i = from; i < to; i++) {
+        const float x = pos[4 * i] - mid[0], y = pos[4 * i + 1] - mid[1], z = pos[4 * i + 2] - mid[2];
+        const float r = x * x + y * y + z * z;
+
+        most = r > most ? r : most;
+    }
+    most = 1.5f * sqrtf(most) * thin_limit(from, LEAF_KEPT);
+    for (i = from; i < to; i++) {
+        memcpy(out + 4 * i, mid, sizeof(mid));
+        out[4 * i + 3] = most;
+    }
+}
+
+// Each strip of the list is a leaf (or a few): its vertices are its own and follow those of the strip before.
+static void leaf_keep(const float* pos, u32 nverts, const u16* idx, u32 nidx, float* out)
+{
+    u32 i, from = 0, end = 0;
+
+    for (i = 0; i + 2 < nidx; i += 3) {
+        const u32 a = idx[i], b = idx[i + 1], c = idx[i + 2];
+        const u32 low = a < b ? (a < c ? a : c) : (b < c ? b : c), high = a > b ? (a > c ? a : c) : (b > c ? b : c);
+
+        if (low >= end && end != 0) {
+            leaf_put(pos, from, low, out);
+            from = low;
+        }
+        end = high + 1 > end ? high + 1 : end;
+    }
+    leaf_put(pos, from, nverts, out);
+}
+
 // Keeps what the culling needs of the list just converted into vc_stage.
 static void cull_keep(VcEntry* e, const VtxLayout* l, u32 idx_at)
 {
-    u32 size = e->nverts * 16 + ((e->nidx * 2 + 15) & ~15u), i;
+    // Foliage is many small strips.
+    const bool leaves = e->nidx >= 3000 && e->ndraws * 12 > e->nidx && l->pos3;
+    u32 size = e->nverts * (leaves ? 32 : 16) + ((e->nidx * 2 + 15) & ~15u), i;
     const u8* p = vc_stage + l->attr[VA_POS].offset;
     float* d;
 
@@ -4849,6 +4888,12 @@ static void cull_keep(VcEntry* e, const VtxLayout* l, u32 idx_at)
     }
     e->cull_idx = e->cull_pos + e->nverts * 16;
     memcpy((void*) (uintptr_t) e->cull_idx, vc_stage + idx_at, e->nidx * 2);
+    e->leaf_pos = 0;
+    if (leaves) {
+        e->leaf_pos = e->cull_idx + ((e->nidx * 2 + 15) & ~15u);
+        leaf_keep((const float*) (uintptr_t) e->cull_pos, e->nverts, (const u16*) (uintptr_t) e->cull_idx, e->nidx,
+                  (float*) (uintptr_t) e->leaf_pos);
+    }
     e->cull_gen = cull_gen;
     cull_at += size;
     if (cull_peak < cull_at) {
@@ -4865,13 +4910,15 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
     u32 phase = s->bp[0x7F] & 0xFF, cull = (s->bp[0x00] >> 14) & 3, io, seq, part, begin = 0;
     const float (*eye)[4] = (const float (*)[4]) vc[C_MTX + (int) vc[C_MIDX][0]];
     float m[3][4], m2[3][4], face;
-    const u32 at = s->bp[0xF3];
+    const u32 at = s->bp[0xF3], leaf_io = e->leaf_io;
     bool two = false, leaves;
+    void* leaf_out = NULL;
     SpuJob job;
     CullJob* j;
     void* out;
     int r, k;
 
+    e->leaf_io = 0;
     if (ps3_opt_cull == 0 || e->cull_pos == 0 || e->cull_gen != cull_gen || (ps3_opt_cull == 1 && phase != 1 && phase != 3)) {
         return 0;
     }
@@ -4907,16 +4954,24 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
         two = true;
     }
     if (e->cull_frame == gx_frame && e->cull_io != 0 && e->cull_face == face && memcmp(e->cull_m, m, sizeof(m)) == 0) {
+        e->leaf_io = leaf_io;
         return e->cull_io;
     }
     out = dev_ring_alloc((e->nidx * 2 + 15) & ~15u, &io);
     if (out == NULL) {
         return 0;
     }
-    // Foliage: the level's own, many small strips with holes, seen from both sides. Fences and ladders are fewer or larger
-    // pieces, or have one side.
+    // Foliage: the level's own, many small strips (cull_keep) with holes, seen from both sides. Fences and ladders are fewer
+    // or larger pieces, or have one side.
     leaves = load_leaf != 0.0f && phase == 1 && cull == 0 && ((at & 0x070000) != 0x070000 || (at & 0x380000) != 0x380000) &&
-             e->nidx >= 3000 && e->ndraws * 12 > e->nidx && vc[C_PROJ + 3][2] == -1.0f;
+             e->leaf_pos != 0 && vc[C_PROJ + 3][2] == -1.0f;
+    if (leaves) {
+        u32 places;
+
+        leaf_out = dev_ring_alloc(e->nverts * 16, &places);
+        leaves = leaf_out != NULL;
+        e->leaf_io = leaves ? places : 0;
+    }
     for (part = 0; part < e->cull_parts; part++) {
         // Solid or cut out: tested against the depth (nearer wins) and written to it, not mixed.
         const u32 z = s->bp[0x40], c = s->bp[0x41];
@@ -4940,11 +4995,15 @@ static u32 cull_draw(const GpState* s, VcEntry* e)
         j->thin = leaves ? load_leaf : 0.0f;
         j->unproj[0] = 1.0f / vc[C_PROJ][0];
         j->unproj[1] = 1.0f / vc[C_PROJ + 1][1];
+        j->leaf_ea = e->leaf_pos + from * 16;
+        j->leaf_out_ea = (u32) (uintptr_t) leaf_out + from * 16;
+        j->leaf_scale = 1.0f / vc[C_DQ][0];
         memset(&job, 0, sizeof(job));
         job.type = SPUJOB_CULL;
         job.a[0] = (u32) (uintptr_t) j;
         seq = ps3_spujob_submit(SPUQ_GP, &job);
         if (seq == 0) {
+            e->leaf_io = 0;
             return 0;
         }
         cull_seq = seq;
@@ -5587,6 +5646,9 @@ static bool call_list(GpState* s, u32 paddr, const u8* list, u32 size, u32* draw
     {
         const u32 culled = cull_draw(s, e), at = culled != 0 ? culled : (vc_mem_off + e->off + e->idx_at) | DEV_LOCAL;
 
+        if (e->leaf_io != 0) {
+            dev_attrib(VA_POS, e->leaf_io, 16, 3, VTX_F32);
+        }
         dev_draw_indexed(e->family, at, e->nidx);
     }
     stats.rsx_draws++;
@@ -7788,6 +7850,14 @@ static void load_step(u32 us, u32 samples, u32 level)
     load.over += us > 16600;
     load.on4 += samples == 4;
     load.most = us > load.most ? us : load.most;
+    // All of it takes 6 s, or 1.5 s when there is no time left, and 15 s back.
+    if (us > THIN_FROM) {
+        load_thin += us > LOAD_FAST ? 0.022f : 0.0055f;
+        load_thin = load_thin > 1.0f ? 1.0f : load_thin;
+    } else if (us < THIN_BACK) {
+        load_thin -= 0.0022f;
+        load_thin = load_thin < 0.0f ? 0.0f : load_thin;
+    }
     if (samples != aa_samples() || level != load.level) {
         return; // recorded before the last change
     }
@@ -7823,16 +7893,15 @@ static void load_step(u32 us, u32 samples, u32 level)
     }
 }
 
-// What the level leaves out, for the recording that follows. The distances get there in about half a second.
+// What is left out of the recording that follows. At 0 a leaf shrinks when it has a few pixels; at 1 one of 3 m does from
+// 42 m on.
 static void load_cut(void)
 {
-    const u32 to = ps3_opt_thin >= 0 && ps3_opt_thin <= LOAD_LEVELS ? (u32) ps3_opt_thin : load.level;
+    const float t = ps3_opt_thin >= 0 ? (float) (ps3_opt_thin > 4 ? 4 : ps3_opt_thin) * 0.25f : load_thin;
 
-    ps3_load_level = load.level >= LOAD_BLUR ? 2 : load.level >= LOAD_ANISO ? 1 : 0;
-    load_leaf_now += (load_cuts[to].leaf - load_leaf_now) * 0.12f;
-    load_haze_now += (load_cuts[to].haze - load_haze_now) * 0.12f;
-    load_leaf = load_leaf_now < load_cuts[0].leaf * 0.95f ? load_leaf_now : 0.0f;
-    ps3_load_haze = load_haze_now < load_cuts[0].haze * 0.95f ? load_haze_now : 0.0f;
+    ps3_load_level = (int) load.level;
+    load_leaf = t == 0.0f ? 0.0f : 128.0f * powf(14.0f / 128.0f, t);
+    ps3_load_haze = t == 0.0f ? 0.0f : 32000.0f * powf(1500.0f / 32000.0f, t);
 }
 
 // A picture without one in between. At 30 pictures a second there is time for everything.
@@ -8064,9 +8133,9 @@ static void twin_frame(u32 xfb)
         memset(twin_us, 0, sizeof(twin_us));
         if (load.frames != 0) {
             ps3_log("backend: load: RSX %u us a picture, most %u, %u of %u frames over 16.6 ms; samples %u (4 in %u frames), "
-                    "changes down %u up %u, four take %u%% of two; effects cut %u; frames to go up %u\n",
+                    "changes down %u up %u, four take %u%% of two; effects cut %u, leaves and haze %u%%; frames to go up %u\n",
                     (u32) (load.sum / load.frames), load.most, load.over, load.frames, aa.on ? aa.samples : 1, load.on4,
-                    load.changes[0], load.changes[1], (u32) (load.ratio * 100.0f), load.level, load.need);
+                    load.changes[0], load.changes[1], (u32) (load.ratio * 100.0f), load.level, (u32) (load_thin * 100.0f), load.need);
             load.frames = load.over = load.most = load.on4 = 0;
             load.sum = 0;
         }

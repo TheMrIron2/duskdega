@@ -128,17 +128,27 @@ enum {
     PTCL_DIRECTION, PTCL_ROT_DIRECTION, PTCL_SHAPES
 };
 // An emitter's particles as one draw: GX_QUADS, vertex format 1, position 3 x f32, colours RGBA8, texture ST 2 x f32.
-// What goes first when the RSX is behind. at: how far away something is; near: where the first go, the last of those that
-// do at four times that; kept: how many stay however far, of 256. Each has its own limit by its id, so few go at a time
-// and the same ones in every frame.
-static inline int thin_drop(uint32_t id, float at, float near, uint32_t kept)
+// What gives way first when the RSX is behind, leaves and heat haze. Each has a limit of its own by its id: this many times
+// the nearest (1 to 4), or 0 for the ones that always stay, kept of 256. Up to its limit a thing has its full size; from
+// there it shrinks and is gone at THIN_END times that.
+#define THIN_END 1.75f
+#define PTCL_KEPT 64
+#define LEAF_KEPT 128
+static inline float thin_limit(uint32_t id, uint32_t kept)
 {
     const uint32_t h = (id * 2654435761u) >> 24;
 
-    return h >= kept && at > near * (1.0f + 3.0f * (float) (h - kept) / (float) (256 - kept));
+    return h < kept ? 0.0f : 1.0f + 3.0f * (float) (h - kept) / (float) (256 - kept);
 }
-#define PTCL_KEPT 64
-#define LEAF_KEPT 96
+
+// The size, 0 to 1, of a heat haze sprite; near: the nearest limit.
+static inline float haze_size(uint32_t id, float at, float near)
+{
+    const float limit = near * thin_limit(id, PTCL_KEPT);
+    const float s = limit == 0.0f ? 1.0f : (THIN_END - at / limit) * (1.0f / (THIN_END - 1.0f));
+
+    return s > 1.0f ? 1.0f : s < 0.04f ? 0.0f : s;
+}
 
 typedef struct PtclJob {
     uint32_t node_ea, count, backwards; // the list's first (or last) node
@@ -151,7 +161,7 @@ typedef struct PtclJob {
     float cam[3][4], ybb[4]; // mPosCamMtx; mYBBCamMtx [1][1] [1][2] [2][1] [2][2]
     float tile[2], trans_x[2], trans_y[2], size_x[2], size_y[2], turn[2]; // per frame of age, at the start
     float vtx[8][5]; // x, y, z, s, t
-    float thin; // not 0: from this distance on particles are left out (thin_drop)
+    float thin; // not 0: particles shrink from this distance on (haze_size)
     uint32_t pad[7];
 } __attribute__((aligned(128))) PtclJob;
 
@@ -211,8 +221,11 @@ typedef struct CullJob {
     float m[3][4];           // model to clip: the rows x, y, w
     float m2[3][4];          // the same for the in-between frame
     uint32_t base;           // the indices count from here: a list of more than CULL_MAX_VERTS goes in parts
-    float thin;              // not 0: leaves go (thin_drop) from a distance of so many times their own size
+    float thin;              // not 0: leaves shrink from so many times their size (the nearest limit) on, and then go
     float unproj[2];         // clip x and y to lengths as w has them
+    uint32_t leaf_ea;        // for each vertex the middle of its leaf, and the leaf's size times its limit
+    uint32_t leaf_out_ea;    // the vertices' places then: x, y, z, 1, each times leaf_scale
+    float leaf_scale;
 } __attribute__((aligned(128))) CullJob;
 
 // Each queue numbers its jobs and counts them done in that order, on whichever SPU and in whichever order they ran.
