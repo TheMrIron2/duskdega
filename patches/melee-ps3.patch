@@ -2955,7 +2955,7 @@ index 46d83dd..4de42cf 100644
  
  #ifdef PS3_DUMP_FRAMES
 diff --git a/ps3/gx/tevgen.c b/ps3/gx/tevgen.c
-index 9b227d6..d5680e1 100644
+index 9b227d6..a127160 100644
 --- a/ps3/gx/tevgen.c
 +++ b/ps3/gx/tevgen.c
 @@ -2,6 +2,7 @@
@@ -3086,10 +3086,11 @@ index 9b227d6..d5680e1 100644
          }
      }
      fp_op(p, FOP_ADD, RT_G, 7, false, col, fp_neg(fp_t(1, NULL)), z);
-@@ -392,16 +441,1486 @@ static void tex_offset(const TevConfig* cfg, FpProg* p, const TevStage* st)
+@@ -392,178 +441,1713 @@ static void tex_offset(const TevConfig* cfg, FpProg* p, const TevStage* st)
      fp_tex_t(p, RT_TEX, RT_TC, st->tex);
  }
  
+-int tev_gen(const TevConfig* cfg, FpProg* p)
 +// ---- Indirect texturing (Dusklight PS3) ------------------------------------------------------------------------------
 +// As Aurora's shader.cpp: each indirect stage samples its texture once (its s, t, u are the texel's alpha, blue and
 +// green, 0..255); a TEV stage with an indirect command adds an offset in texels, the matrix times those three values,
@@ -3110,9 +3111,17 @@ index 9b227d6..d5680e1 100644
 +
 +// Texcoord tc into dst.xy: s and t, over q when its texgen projects (GX divides before any indirect offset).
 +static void tc_load(const TevConfig* cfg, FpProg* p, int dst, int tc)
-+{
-+    FpSrc z = fp_t(0, NULL);
-+
+ {
+     FpSrc z = fp_t(0, NULL);
+-    u32 read = tev_regs_read(cfg);
+-    bool ztex = (cfg->ztex_op == ZT_ADD || cfg->ztex_op == ZT_REPLACE) &&
+-                (!cfg->early_depth || cfg->fog != FOG_NONE);
+-    int r, i, slots;
+ 
+-    fp_init(p);
+-    for (r = 0; r < 4; r++) {
+-        if (!(read & (1u << r))) {
+-            continue;
 +    if ((cfg->tc_proj >> tc) & 1) {
 +        fp_op(p, FOP_RCP, dst, 8, false, fp_in(FIN_TC0 + tc, "w"), z, z);
 +        fp_op(p, FOP_MUL, dst, 3, false, fp_in(FIN_TC0 + tc, "xyxy"), fp_t(dst, "wwww"), z);
@@ -3160,7 +3169,9 @@ index 9b227d6..d5680e1 100644
 +            tc_load(cfg, p, RT_TC, tc);
 +            fp_op(p, FOP_MUL, RT_TC, 3, false, fp_t(RT_TC, NULL), fp_c(k, "xyxy"), z);
 +            fp_tex_t(p, RT_IND + i, RT_TC, cfg->ind_tex[i]);
-+        }
+         }
+-        if (cfg->rin[r] >= 0) {
+-            fp_op(p, FOP_MOV, 1 + r, 0xF, false, fp_in(cfg->rin[r], NULL), z, z);
 +        if (!ind_fast) {
 +            // (s, t, u) = 255 * (a, b, g)
 +            k = fp_const(p, 255.0f, 0.0f, 0.0f, 0.0f);
@@ -3233,7 +3244,9 @@ index 9b227d6..d5680e1 100644
 +
 +            fp_op(p, FOP_MAD, RT_IOFF, 3, false, fp_t(RT_IND + st->ind_stage, sa), fp_c(k0, "xyxy"), fp_c(k0, "zwzw"));
 +            fp_op(p, FOP_MAD, RT_IOFF, 3, false, fp_t(RT_IND + st->ind_stage, sb), fp_c(k1, "xyxy"), fp_t(RT_IOFF, NULL));
-+        } else {
+         } else {
+-            fp_op(p, FOP_MOV, 1 + r, 0xF, false,
+-                  fp_c(fp_const(p, cfg->reg[r][0], cfg->reg[r][1], cfg->reg[r][2], cfg->reg[r][3]), NULL), z, z);
 +            const int k0 = fp_const(p, 255.0f * r0[0] / sw, 255.0f * r0[1] / sw, 255.0f * r0[2] / sw, 0.0f);
 +            const int k1 = fp_const(p, 255.0f * r1[0] / sh, 255.0f * r1[1] / sh, 255.0f * r1[2] / sh, 0.0f);
 +            const FpSrc t = fp_t(RT_IND + st->ind_stage, "wzyx");
@@ -3244,14 +3257,16 @@ index 9b227d6..d5680e1 100644
 +                fp_op(p, FOP_ADD, RT_IOFF, 3, false, fp_t(RT_IOFF, NULL), fp_c(fp_const(p, c0, c1, 0.0f, 0.0f), "xyxy"),
 +                      z);
 +            }
-+        }
+         }
 +        ioff.ok = true;
 +        ioff.stage = st->ind_stage;
 +        ioff.mtx = st->ind_mtx;
 +        ioff.bias = st->ind_bias;
 +        ioff.sw = sw;
 +        ioff.sh = sh;
-+    }
+     }
+-    for (i = 0; i < cfg->nstages; i++) {
+-        const TevStage* st = &cfg->st[i];
 +    if (same && itex.ok && itex.stage == idx - 1 && itex.texcoord == st->texcoord && itex.unit == st->tex) {
 +        itex.stage = idx;
 +        return true;
@@ -3270,7 +3285,12 @@ index 9b227d6..d5680e1 100644
 +    fp_tex_t(p, RT_TEX, RT_TC, st->tex);
 +    return true;
 +}
-+
+ 
+-        if (st->tex >= 0) {
+-            if (st->proj) {
+-                fp_txp(p, RT_TEX, st->texcoord, st->tex);
+-            } else if (cfg->tco_kind != TCO_NONE && ((cfg->tco_mask >> st->texcoord) & 1)) {
+-                tex_offset(cfg, p, st);
 +static int wrap_size(int w)
 +{
 +    return w >= 1 && w <= 5 ? 256 >> (w - 1) : 0;
@@ -3324,7 +3344,8 @@ index 9b227d6..d5680e1 100644
 +                // (s, t, u) = 255 * (a, b, g)
 +                fp_op(p, FOP_MUL, RT_IOFF, 0x7, false, fp_t(RT_IND + st->ind_stage, "wzyx"),
 +                      fp_c(fp_const(p, 255.0f, 0.0f, 0.0f, 0.0f), "x"), z);
-+            } else {
+             } else {
+-                fp_tex(p, RT_TEX, st->texcoord, st->tex);
 +                fp_op(p, FOP_MOV, RT_IOFF, 0x7, false, fp_t(RT_IND + st->ind_stage, NULL), z, z);
 +            }
 +            if (st->ind_fmt != 0) {
@@ -3354,8 +3375,20 @@ index 9b227d6..d5680e1 100644
 +                fp_op(p, FOP_MUL, RT_IOFF, 0x8, false, fp_t(RT_IOFF, kind == 1 ? "x" : "y"), fp_c(k, "x"), z);
 +                fp_op(p, FOP_MUL, RT_IOFF, 3, false, fp_t(RT_IBASE, NULL), fp_t(RT_IOFF, "w"), z);
 +                off = true;
-+            }
-+        }
+             }
+         }
+-        load_operand(p, RT_A, color_in(cfg, st, st->col.a), alpha_in(cfg, st, st->alp.a), true);
+-        load_operand(p, RT_B, color_in(cfg, st, st->col.b), alpha_in(cfg, st, st->alp.b), true);
+-        load_operand(p, RT_C, color_in(cfg, st, st->col.c), alpha_in(cfg, st, st->alp.c), true);
+-        load_operand(p, RT_D, color_in(cfg, st, st->col.d), alpha_in(cfg, st, st->alp.d), false);
+-        // b - a, then a + (b - a) * c: the lerp of TEV's (1 - c) * a + c * b
+-        fp_op(p, FOP_ADD, RT_B, 0xF, false, fp_t(RT_B, NULL), fp_neg(fp_t(RT_A, NULL)), z);
+-        fp_op(p, FOP_MAD, RT_B, 0xF, false, fp_t(RT_B, NULL), fp_t(RT_C, NULL), fp_t(RT_A, NULL));
+-        if (comb_same(&st->col, &st->alp)) {
+-            finish(p, &st->col, 0xF);
+-        } else {
+-            finish(p, &st->col, 0x7);
+-            finish(p, &st->alp, 0x8);
 +    }
 +    if (have && off) {
 +        fp_op(p, FOP_ADD, RT_IBASE, 3, false, fp_t(RT_IBASE, NULL), fp_t(RT_IOFF, NULL), z);
@@ -3366,7 +3399,9 @@ index 9b227d6..d5680e1 100644
 +    if (st->ind_add_prev && *itc_set) {
 +        if (have) {
 +            fp_op(p, FOP_ADD, RT_ITC, 3, false, fp_t(RT_ITC, NULL), fp_t(RT_IBASE, NULL), z);
-+        }
+         }
+-        if (st->col.dest == st->alp.dest) {
+-            fp_op(p, FOP_MOV, 1 + st->col.dest, 0xF, false, fp_t(RT_B, NULL), z, z);
 +    } else if (have) {
 +        fp_op(p, FOP_MOV, RT_ITC, 3, false, fp_t(RT_IBASE, NULL), z, z);
 +        *itc_set = true;
@@ -3378,10 +3413,14 @@ index 9b227d6..d5680e1 100644
 +    } else if (base) {
 +        if (st->proj) {
 +            fp_txp(p, RT_TEX, st->texcoord, st->tex);
-+        } else {
+         } else {
+-            fp_op(p, FOP_MOV, 1 + st->col.dest, 0x7, false, fp_t(RT_B, NULL), z, z);
+-            fp_op(p, FOP_MOV, 1 + st->alp.dest, 0x8, false, fp_t(RT_B, NULL), z, z);
 +            fp_tex(p, RT_TEX, st->texcoord, st->tex);
-+        }
-+    }
+         }
+     }
+-    if (ztex) {
+-        gen_ztex(cfg, p);
 +}
 +
 +// ---- Simplified stages (Dusklight PS3) ------------------------------------------------------------------------------
@@ -3407,12 +3446,19 @@ index 9b227d6..d5680e1 100644
 +
 +    if (!o->is_const) {
 +        return false;
-+    }
+     }
+-    if (cfg->fog != FOG_NONE) {
+-        gen_fog(cfg, p, ztex ? fp_t(RT_Z, "x") : fp_in(FIN_WPOS, "z"));
 +    for (i = 0; i < 4; i++) {
 +        if (((mask >> i) & 1) && o->v[i] != v) {
 +            return false;
 +        }
-+    }
+     }
+-    fp_op(p, FOP_MOV, FP_OUT, 0xF, false, fp_t(1, NULL), z, z);
+-    // The depth export register.
+-    if (ztex && !cfg->early_depth) {
+-        fp_op(p, FOP_MOV, 1, 4, false, fp_t(RT_Z, "x"), z, z);
+-        p->depth = true;
 +    return true;
 +}
 +
@@ -3422,7 +3468,9 @@ index 9b227d6..d5680e1 100644
 +
 +    if (x->is_const != y->is_const) {
 +        return false;
-+    }
+     }
+-    slots = fp_end(p);
+-    return p->err ? -1 : slots;
 +    if (!x->is_const && (x->s.type != y->s.type || x->s.index != y->s.index || x->s.neg != y->s.neg)) {
 +        return false;
 +    }
@@ -3432,11 +3480,13 @@ index 9b227d6..d5680e1 100644
 +        }
 +    }
 +    return true;
-+}
-+
+ }
+ 
+-static float sat(float x)
 +// Lane i of x where bit i of mask is set, of y elsewhere. False when one source cannot give both.
 +static bool join(const Operand* x, const Operand* y, int mask, Operand* out)
-+{
+ {
+-    return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
 +    int i;
 +
 +    if (x->is_const != y->is_const ||
@@ -3451,36 +3501,53 @@ index 9b227d6..d5680e1 100644
 +        }
 +    }
 +    return true;
-+}
-+
+ }
+ 
+-static float ref_konst(const TevConfig* cfg, int sel, int ch, bool alpha)
 +static FpSrc src_of(Gen* g, const Operand* o, int mask)
-+{
+ {
+-    if (sel < 8) {
+-        return k_fixed[sel] / 255.0f;
 +    float v[4];
 +    int i, last = 0;
 +
 +    if (!o->is_const) {
 +        return o->s;
-+    }
+     }
+-    if (sel < 0x10) {
+-        return alpha || sel < 0x0C ? 0.0f : cfg->kval[sel - 0x0C][ch];
 +    // The lanes not written repeat one that is, so equal constants are found equal.
 +    for (i = 0; i < 4; i++) {
 +        last = ((mask >> i) & 1) ? i : last;
-+    }
+     }
+-    return cfg->kval[sel & 3][(sel - 0x10) >> 2];
 +    for (i = 0; i < 4; i++) {
 +        v[i] = o->v[((mask >> i) & 1) ? i : last];
 +    }
 +    return fp_c(fp_const(g->p, v[0], v[1], v[2], v[3]), NULL);
-+}
-+
+ }
+ 
+-void tev_ref(const TevConfig* cfg, const float ras[2][4], const float tex[8][4], float depth, float out[4])
 +// fp_op within the RSX's rules: one constant and one interpolated input an instruction. Others go through a temp.
 +static void op3(Gen* g, int op, int dst, int mask, bool sat, int n, FpSrc a, FpSrc b, FpSrc c)
-+{
+ {
+-    float R[4][4], T[4] = { 0, 0, 0, 0 };
+-    int i, ch, k;
 +    static const int temps[3] = { RT_A, RT_C, RT_D };
 +    FpSrc s[3] = { a, b, c }, z = fp_t(0, NULL);
 +    int konst = -1, input = -1, i;
-+
+ 
+-    memcpy(R, cfg->reg, sizeof(R));
+-    for (i = 0; i < cfg->nstages; i++) {
+-        const TevStage* st = &cfg->st[i];
+-        const u8 csel[4] = { st->col.a, st->col.b, st->col.c, st->col.d };
+-        const u8 asel[4] = { st->alp.a, st->alp.b, st->alp.c, st->alp.d };
+-        float Ts[4], Rs[4] = { 0, 0, 0, 0 }, in[4][4], res[4];
 +    for (i = 0; i < n; i++) {
 +        int* seen = s[i].type == FS_CONST ? &konst : s[i].type == FS_INPUT ? &input : NULL;
-+
+ 
+-        if (st->tex >= 0) {
+-            memcpy(T, tex[st->tex], sizeof(T));
 +        if (seen == NULL) {
 +            continue;
 +        }
@@ -3489,9 +3556,14 @@ index 9b227d6..d5680e1 100644
 +
 +            fp_op(g->p, FOP_MOV, temps[i], 0xF, false, t, z, z);
 +            s[i] = fp_t(temps[i], NULL);
-+        } else {
+         } else {
+-            T[0] = T[1] = T[2] = T[3] = 1.0f;
 +            *seen = s[i].index;
-+        }
+         }
+-        for (ch = 0; ch < 4; ch++) {
+-            Ts[ch] = T[st->tex_swap[ch]];
+-            if (st->ras != RAS_ZERO) {
+-                Rs[ch] = ras[st->ras][st->ras_swap[ch]];
 +    }
 +    fp_op(g->p, op, dst, mask, sat, s[0], n > 1 ? s[1] : z, n > 2 ? s[2] : z);
 +}
@@ -3508,13 +3580,45 @@ index 9b227d6..d5680e1 100644
 +        for (i = 0; i < 4; i++) {
 +            if (((mask >> i) & 1) && !g->ranged[o->s.index - 1][o->s.swz[i] == 3]) {
 +                return false;
-+            }
-+        }
+             }
+         }
+-        for (k = 0; k < 4; k++) {
+-            float v;
 +        return true;
 +    }
 +    return false;
 +}
-+
+ 
+-            for (ch = 0; ch < 3; ch++) {
+-                switch (csel[k]) {
+-                case CC_CPREV: v = R[0][ch]; break;
+-                case CC_APREV: v = R[0][3]; break;
+-                case CC_C0: v = R[1][ch]; break;
+-                case CC_A0: v = R[1][3]; break;
+-                case CC_C1: v = R[2][ch]; break;
+-                case CC_A1: v = R[2][3]; break;
+-                case CC_C2: v = R[3][ch]; break;
+-                case CC_A2: v = R[3][3]; break;
+-                case CC_TEXC: v = Ts[ch]; break;
+-                case CC_TEXA: v = Ts[3]; break;
+-                case CC_RASC: v = Rs[ch]; break;
+-                case CC_RASA: v = Rs[3]; break;
+-                case CC_ONE: v = 1.0f; break;
+-                case CC_HALF: v = 0.5f; break;
+-                case CC_KONST: v = ref_konst(cfg, st->kcsel, ch, false); break;
+-                default: v = 0.0f;
+-                }
+-                in[k][ch] = k < 3 ? sat(v) : v;
+-            }
+-            switch (asel[k]) {
+-            case CA_APREV: v = R[0][3]; break;
+-            case CA_A0: v = R[1][3]; break;
+-            case CA_A1: v = R[2][3]; break;
+-            case CA_A2: v = R[3][3]; break;
+-            case CA_TEXA: v = Ts[3]; break;
+-            case CA_RASA: v = Rs[3]; break;
+-            case CA_KONST: v = ref_konst(cfg, st->kasel, 3, true); break;
+-            default: v = 0.0f;
 +// The interpolant an operand comes straight from, -1: none.
 +static int input_of(const Gen* g, const Operand* o, int mask)
 +{
@@ -3534,12 +3638,19 @@ index 9b227d6..d5680e1 100644
 +            at = g->input[o->s.index - 1][o->s.swz[i] == 3];
 +            if (at < 0) {
 +                return -1;
-+            }
-+        }
+             }
+-            in[k][3] = k < 3 ? sat(v) : v;
+         }
+-        for (ch = 0; ch < 4; ch++) {
+-            const TevComb* cb = ch < 3 ? &st->col : &st->alp;
+-            float t = in[0][ch] + (in[1][ch] - in[0][ch]) * in[2][ch];
+-            float r = cb->op ? in[3][ch] - t : in[3][ch] + t;
 +    }
 +    return at;
 +}
-+
+ 
+-            r = (r + k_bias[cb->bias]) * k_scale[cb->scale];
+-            res[ch] = cb->clamp ? sat(r) : r;
 +// One combiner over the lanes of mask into register dst.
 +static void combine(Gen* g, const TevComb* cb, int dst, int mask, Operand a, Operand b, Operand c, Operand d)
 +{
@@ -3561,7 +3672,9 @@ index 9b227d6..d5680e1 100644
 +        if (!in_unit(g, abc[i], mask)) {
 +            fp_op(g->p, FOP_MOV, clamp_temps[i], mask, true, abc[i]->s, z, z);
 +            *abc[i] = source(fp_t(clamp_temps[i], NULL));
-+        }
+         }
+-        for (ch = 0; ch < 3; ch++) {
+-            R[st->col.dest][ch] = res[ch];
 +    }
 +    if (lanes_are(&c, mask, 0.0f) || same_operand(&a, &b, mask)) {
 +        b = zero;
@@ -3575,10 +3688,23 @@ index 9b227d6..d5680e1 100644
 +    if (a.is_const && b.is_const && c.is_const) {
 +        for (i = 0; i < 4; i++) {
 +            a.v[i] = (1.0f - c.v[i]) * a.v[i] + c.v[i] * b.v[i];
-+        }
+         }
+-        R[st->alp.dest][3] = res[3];
 +        b = zero;
 +        c = zero;
-+    }
+     }
+-    if (cfg->fog != FOG_NONE) {
+-        const float* f = cfg->fog_param;
+-        float zs = depth * 16777216.0f, ze, fog;
+-
+-        ze = cfg->fog_ortho ? zs * f[0] - f[3] : f[0] / (f[1] - zs * f[2]) - f[3];
+-        fog = sat(ze);
+-        switch (cfg->fog) {
+-        case FOG_EXP: fog = 1.0f - exp2f(-8.0f * fog); break;
+-        case FOG_EXP2: fog = 1.0f - exp2f(-8.0f * fog * fog); break;
+-        case FOG_REV_EXP: fog = exp2f(-8.0f * (1.0f - fog)); break;
+-        case FOG_REV_EXP2: fog = exp2f(-8.0f * (1.0f - fog) * (1.0f - fog)); break;
+-        default: break;
 +    sd = src_of(g, &d, mask);
 +    if (lanes_are(&c, mask, 0.0f)) {
 +        // d +- a
@@ -3599,7 +3725,9 @@ index 9b227d6..d5680e1 100644
 +            fp_op(g->p, FOP_MOV, out, mask, sat, src_of(g, &a, mask), z, z);
 +        } else {
 +            op3(g, FOP_ADD, out, mask, sat, 2, sd, neg ? fp_neg(sa) : sa, z);
-+        }
+         }
+-        for (ch = 0; ch < 3; ch++) {
+-            R[0][ch] += (cfg->fog_color[ch] - R[0][ch]) * fog;
 +    } else if (lanes_are(&a, mask, 0.0f)) {
 +        // d +- b * c
 +        if (lanes_are(&b, mask, 1.0f)) {
@@ -3754,6 +3882,31 @@ index 9b227d6..d5680e1 100644
 +    g->input[dst - 1][a] = cfg->lin_p;
 +}
 +
++// d + (a.r > b.r ? c : 0), the glints on water. (The GameCube compares whole bytes.)
++static void compare(Gen* g, const TevComb* cb, int dst, Operand c[4])
++{
++    static const int clamped[3] = { RT_G, RT_Z, RT_B };
++    FpSrc z = fp_t(0, NULL);
++    int i;
++
++    for (i = 0; i < 3; i++) {
++        const int mask = i < 2 ? 1 : 7;
++
++        if (!in_unit(g, &c[i], mask)) {
++            fp_op(g->p, FOP_MOV, clamped[i], mask, true, src_of(g, &c[i], mask), z, z);
++            c[i] = source(fp_t(clamped[i], NULL));
++        }
++    }
++    op3(g, FOP_SLT, RT_F, 1, false, 2, src_of(g, &c[1], 1), src_of(g, &c[0], 1), z);
++    if (lanes_are(&c[2], 7, 1.0f)) {
++        op3(g, FOP_ADD, dst, 7, cb->clamp != 0, 2, fp_t(RT_F, "xxxx"), src_of(g, &c[3], 7), z);
++    } else {
++        op3(g, FOP_MAD, dst, 7, cb->clamp != 0, 3, fp_t(RT_F, "xxxx"), src_of(g, &c[2], 7), src_of(g, &c[3], 7));
++    }
++    g->ranged[dst - 1][0] = cb->clamp != 0;
++    g->input[dst - 1][0] = -1;
++}
++
 +static void stage_simple(Gen* g, const TevConfig* cfg, const TevStage* st)
 +{
 +    Operand c[4] = { color_in(cfg, st, st->col.a), color_in(cfg, st, st->col.b), color_in(cfg, st, st->col.c),
@@ -3774,6 +3927,8 @@ index 9b227d6..d5680e1 100644
 +    // The colour reads alphas, the alpha no colours: colour first, each into its own lanes.
 +    if (st->col_vtx) {
 +        from_vertex(g, cfg, 1 + st->col.dest, 0x7, (st->col_vtx & 2) != 0);
++    } else if (st->col.op == 2) {
++        compare(g, &st->col, 1 + st->col.dest, c);
 +    } else if (!st->col_off) {
 +        combine(g, &st->col, 1 + st->col.dest, 0x7, c[0], c[1], c[2], c[3]);
 +    }
@@ -4092,6 +4247,9 @@ index 9b227d6..d5680e1 100644
 +    int i;
 +
 +    bad.ok = false;
++    if (cb->op > 1) {
++        return bad;
++    }
 +    // What does not matter is not looked at.
 +    if (sym_is(&c, 0.0f)) {
 +        b = c;
@@ -4547,18 +4705,17 @@ index 9b227d6..d5680e1 100644
 +    fp_op(p, FOP_MUL, 1, 8, false, fp_t(1, "w"), fp_t(RT_AT, "y"), z);
 +}
 +
- int tev_gen(const TevConfig* cfg, FpProg* p)
- {
++int tev_gen(const TevConfig* cfg, FpProg* p)
++{
 +    Gen g;
-     FpSrc z = fp_t(0, NULL);
-     u32 read = tev_regs_read(cfg);
-     bool ztex = (cfg->ztex_op == ZT_ADD || cfg->ztex_op == ZT_REPLACE) &&
-                 (!cfg->early_depth || cfg->fog != FOG_NONE);
++    FpSrc z = fp_t(0, NULL);
++    u32 read = tev_regs_read(cfg);
++    bool ztex = (cfg->ztex_op == ZT_ADD || cfg->ztex_op == ZT_REPLACE) &&
++                (!cfg->early_depth || cfg->fog != FOG_NONE);
 +    bool itc_set = false;
-     int r, i, slots;
- 
-     fp_init(p);
--    for (r = 0; r < 4; r++) {
++    int r, i, slots;
++
++    fp_init(p);
 +    memset(&g, 0, sizeof(g));
 +    g.p = p;
 +    // The GameCube's colours have 8 to 11 bits: 11 bits of mantissa hold them. The depths, the per-pixel fog's
@@ -4571,60 +4728,219 @@ index 9b227d6..d5680e1 100644
 +        g.ranged[r][0] = (cfg->rin_unit >> r) & 1;
 +        g.ranged[r][1] = (cfg->rin_unit >> (4 + r)) & 1;
 +        g.input[r][0] = g.input[r][1] = (read & (1u << r)) && cfg->rin[r] >= 0 ? cfg->rin[r] : -1;
-         if (!(read & (1u << r))) {
-             continue;
-         }
-@@ -412,10 +1931,15 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
-                   fp_c(fp_const(p, cfg->reg[r][0], cfg->reg[r][1], cfg->reg[r][2], cfg->reg[r][3]), NULL), z, z);
-         }
-     }
--    for (i = 0; i < cfg->nstages; i++) {
++        if (!(read & (1u << r))) {
++            continue;
++        }
++        if (cfg->rin[r] >= 0) {
++            fp_op(p, FOP_MOV, 1 + r, 0xF, false, fp_in(cfg->rin[r], NULL), z, z);
++        } else {
++            fp_op(p, FOP_MOV, 1 + r, 0xF, false,
++                  fp_c(fp_const(p, cfg->reg[r][0], cfg->reg[r][1], cfg->reg[r][2], cfg->reg[r][3]), NULL), z, z);
++        }
++    }
 +    if (!cfg->lin && ind_used(cfg)) {
 +        ind_samples(cfg, p);
 +    }
 +    for (i = 0; i < cfg->nstages && !cfg->lin; i++) {
-         const TevStage* st = &cfg->st[i];
- 
--        if (st->tex >= 0) {
++        const TevStage* st = &cfg->st[i];
++
++        if (cfg->fog_last && i == cfg->nstages - 1 && cfg->fog != FOG_NONE) {
++            gen_fog(cfg, p, fp_in(FIN_WPOS, "z"));
++        }
 +        if (st->ind_on) {
 +            ind_stage(cfg, p, st, &itc_set);
 +        } else if (st->tex >= 0) {
-             if (st->proj) {
-                 fp_txp(p, RT_TEX, st->texcoord, st->tex);
-             } else if (cfg->tco_kind != TCO_NONE && ((cfg->tco_mask >> st->texcoord) & 1)) {
-@@ -424,6 +1948,10 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
-                 fp_tex(p, RT_TEX, st->texcoord, st->tex);
-             }
-         }
-+        if (simplify) {
++            if (st->proj) {
++                fp_txp(p, RT_TEX, st->texcoord, st->tex);
++            } else if (cfg->tco_kind != TCO_NONE && ((cfg->tco_mask >> st->texcoord) & 1)) {
++                tex_offset(cfg, p, st);
++            } else {
++                fp_tex(p, RT_TEX, st->texcoord, st->tex);
++            }
++        }
++        if (simplify || st->col.op == 2) {
 +            stage_simple(&g, cfg, st);
 +            continue;
 +        }
-         load_operand(p, RT_A, color_in(cfg, st, st->col.a), alpha_in(cfg, st, st->alp.a), true);
-         load_operand(p, RT_B, color_in(cfg, st, st->col.b), alpha_in(cfg, st, st->alp.b), true);
-         load_operand(p, RT_C, color_in(cfg, st, st->col.c), alpha_in(cfg, st, st->alp.c), true);
-@@ -444,13 +1972,16 @@ int tev_gen(const TevConfig* cfg, FpProg* p)
-             fp_op(p, FOP_MOV, 1 + st->alp.dest, 0x8, false, fp_t(RT_B, NULL), z, z);
-         }
-     }
++        load_operand(p, RT_A, color_in(cfg, st, st->col.a), alpha_in(cfg, st, st->alp.a), true);
++        load_operand(p, RT_B, color_in(cfg, st, st->col.b), alpha_in(cfg, st, st->alp.b), true);
++        load_operand(p, RT_C, color_in(cfg, st, st->col.c), alpha_in(cfg, st, st->alp.c), true);
++        load_operand(p, RT_D, color_in(cfg, st, st->col.d), alpha_in(cfg, st, st->alp.d), false);
++        // b - a, then a + (b - a) * c: the lerp of TEV's (1 - c) * a + c * b
++        fp_op(p, FOP_ADD, RT_B, 0xF, false, fp_t(RT_B, NULL), fp_neg(fp_t(RT_A, NULL)), z);
++        fp_op(p, FOP_MAD, RT_B, 0xF, false, fp_t(RT_B, NULL), fp_t(RT_C, NULL), fp_t(RT_A, NULL));
++        if (comb_same(&st->col, &st->alp)) {
++            finish(p, &st->col, 0xF);
++        } else {
++            finish(p, &st->col, 0x7);
++            finish(p, &st->alp, 0x8);
++        }
++        if (st->col.dest == st->alp.dest) {
++            fp_op(p, FOP_MOV, 1 + st->col.dest, 0xF, false, fp_t(RT_B, NULL), z, z);
++        } else {
++            fp_op(p, FOP_MOV, 1 + st->col.dest, 0x7, false, fp_t(RT_B, NULL), z, z);
++            fp_op(p, FOP_MOV, 1 + st->alp.dest, 0x8, false, fp_t(RT_B, NULL), z, z);
++        }
++    }
 +    if (cfg->atest & (1u << 24)) {
 +        gen_atest(cfg, p);
 +    }
-     if (ztex) {
-         gen_ztex(cfg, p);
-     }
-     if (cfg->fog != FOG_NONE) {
-         gen_fog(cfg, p, ztex ? fp_t(RT_Z, "x") : fp_in(FIN_WPOS, "z"));
-     }
--    fp_op(p, FOP_MOV, FP_OUT, 0xF, false, fp_t(1, NULL), z, z);
++    if (ztex) {
++        gen_ztex(cfg, p);
++    }
++    if (cfg->fog != FOG_NONE && !cfg->fog_last) {
++        gen_fog(cfg, p, ztex ? fp_t(RT_Z, "x") : fp_in(FIN_WPOS, "z"));
++    }
 +    fp_op(p, FOP_MOV, FP_OUT, cfg->alpha_dead ? 7 : 0xF, false, fp_t(1, NULL), z, z);
-     // The depth export register.
-     if (ztex && !cfg->early_depth) {
-         fp_op(p, FOP_MOV, 1, 4, false, fp_t(RT_Z, "x"), z, z);
++    // The depth export register.
++    if (ztex && !cfg->early_depth) {
++        fp_op(p, FOP_MOV, 1, 4, false, fp_t(RT_Z, "x"), z, z);
++        p->depth = true;
++    }
++    slots = fp_end(p);
++    return p->err ? -1 : slots;
++}
++
++static float sat(float x)
++{
++    return x < 0.0f ? 0.0f : x > 1.0f ? 1.0f : x;
++}
++
++static float ref_konst(const TevConfig* cfg, int sel, int ch, bool alpha)
++{
++    if (sel < 8) {
++        return k_fixed[sel] / 255.0f;
++    }
++    if (sel < 0x10) {
++        return alpha || sel < 0x0C ? 0.0f : cfg->kval[sel - 0x0C][ch];
++    }
++    return cfg->kval[sel & 3][(sel - 0x10) >> 2];
++}
++
++static void ref_fog(const TevConfig* cfg, float depth, float c[4])
++{
++    const float* f = cfg->fog_param;
++    float zs = depth * 16777216.0f, ze, fog;
++    int ch;
++
++    ze = cfg->fog_ortho ? zs * f[0] - f[3] : f[0] / (f[1] - zs * f[2]) - f[3];
++    fog = sat(ze);
++    switch (cfg->fog) {
++    case FOG_EXP: fog = 1.0f - exp2f(-8.0f * fog); break;
++    case FOG_EXP2: fog = 1.0f - exp2f(-8.0f * fog * fog); break;
++    case FOG_REV_EXP: fog = exp2f(-8.0f * (1.0f - fog)); break;
++    case FOG_REV_EXP2: fog = exp2f(-8.0f * (1.0f - fog) * (1.0f - fog)); break;
++    default: break;
++    }
++    for (ch = 0; ch < 3; ch++) {
++        c[ch] += (cfg->fog_color[ch] - c[ch]) * fog;
++    }
++}
++
++float tev_ref_gap;
++void tev_ref(const TevConfig* cfg, const float ras[2][4], const float tex[8][4], float depth, float out[4])
++{
++    float R[4][4], T[4] = { 0, 0, 0, 0 };
++    int i, ch, k;
++
++    memcpy(R, cfg->reg, sizeof(R));
++    for (i = 0; i < cfg->nstages; i++) {
++        const TevStage* st = &cfg->st[i];
++        const u8 csel[4] = { st->col.a, st->col.b, st->col.c, st->col.d };
++        const u8 asel[4] = { st->alp.a, st->alp.b, st->alp.c, st->alp.d };
++        float Ts[4], Rs[4] = { 0, 0, 0, 0 }, in[4][4], res[4];
++
++        if (cfg->fog_last && i == cfg->nstages - 1 && cfg->fog != FOG_NONE) {
++            ref_fog(cfg, depth, R[0]);
+         }
++
++        if (st->tex >= 0) {
++            memcpy(T, tex[st->tex], sizeof(T));
++        } else {
++            T[0] = T[1] = T[2] = T[3] = 1.0f;
++        }
++        for (ch = 0; ch < 4; ch++) {
++            Ts[ch] = T[st->tex_swap[ch]];
++            if (st->ras != RAS_ZERO) {
++                Rs[ch] = ras[st->ras][st->ras_swap[ch]];
++            }
++        }
++        for (k = 0; k < 4; k++) {
++            float v;
++
++            for (ch = 0; ch < 3; ch++) {
++                switch (csel[k]) {
++                case CC_CPREV: v = R[0][ch]; break;
++                case CC_APREV: v = R[0][3]; break;
++                case CC_C0: v = R[1][ch]; break;
++                case CC_A0: v = R[1][3]; break;
++                case CC_C1: v = R[2][ch]; break;
++                case CC_A1: v = R[2][3]; break;
++                case CC_C2: v = R[3][ch]; break;
++                case CC_A2: v = R[3][3]; break;
++                case CC_TEXC: v = Ts[ch]; break;
++                case CC_TEXA: v = Ts[3]; break;
++                case CC_RASC: v = Rs[ch]; break;
++                case CC_RASA: v = Rs[3]; break;
++                case CC_ONE: v = 1.0f; break;
++                case CC_HALF: v = 0.5f; break;
++                case CC_KONST: v = ref_konst(cfg, st->kcsel, ch, false); break;
++                default: v = 0.0f;
++                }
++                in[k][ch] = k < 3 ? sat(v) : v;
++            }
++            switch (asel[k]) {
++            case CA_APREV: v = R[0][3]; break;
++            case CA_A0: v = R[1][3]; break;
++            case CA_A1: v = R[2][3]; break;
++            case CA_A2: v = R[3][3]; break;
++            case CA_TEXA: v = Ts[3]; break;
++            case CA_RASA: v = Rs[3]; break;
++            case CA_KONST: v = ref_konst(cfg, st->kasel, 3, true); break;
++            default: v = 0.0f;
++            }
++            in[k][3] = k < 3 ? sat(v) : v;
++        }
++        for (ch = 0; ch < 4; ch++) {
++            const TevComb* cb = ch < 3 ? &st->col : &st->alp;
++            float t = in[0][ch] + (in[1][ch] - in[0][ch]) * in[2][ch];
++            float r = cb->op ? in[3][ch] - t : in[3][ch] + t;
++
++            if (ch < 3 && cb->op == 2) {
++                const float gap = fabsf(in[0][0] - in[1][0]);
++
++                tev_ref_gap = gap < tev_ref_gap ? gap : tev_ref_gap;
++                r = in[3][ch] + (in[0][0] > in[1][0] ? in[2][ch] : 0.0f);
++                res[ch] = cb->clamp ? sat(r) : r;
++                continue;
++            }
++
++            r = (r + k_bias[cb->bias]) * k_scale[cb->scale];
++            res[ch] = cb->clamp ? sat(r) : r;
++        }
++        for (ch = 0; ch < 3; ch++) {
++            R[st->col.dest][ch] = res[ch];
++        }
++        R[st->alp.dest][3] = res[3];
++    }
++    if (cfg->fog != FOG_NONE && !cfg->fog_last) {
++        ref_fog(cfg, depth, R[0]);
+     }
+     memcpy(out, R[0], sizeof(float) * 4);
+ }
 diff --git a/ps3/gx/tevgen.h b/ps3/gx/tevgen.h
-index 14cf3b9..a0b2742 100644
+index 14cf3b9..eecd317 100644
 --- a/ps3/gx/tevgen.h
 +++ b/ps3/gx/tevgen.h
+@@ -29,7 +29,7 @@ enum { TCO_NONE, TCO_POINT, TCO_LINE };
+ #define FIN_SPRITE (FIN_TC0 + 9)
+ 
+ typedef struct TevComb {
+-    u8 a, b, c, d, op, bias, scale, clamp, dest; // op: 0 add, 1 subtract; dest: PREV, REG0, REG1, REG2
++    u8 a, b, c, d, op, bias, scale, clamp, dest; // op: 0 add, 1 subtract, 2 (colour only) d + (a.r > b.r ? c : 0); dest: PREV, REG0, REG1, REG2
+ } TevComb;
+ 
+ typedef struct TevStage {
 @@ -40,6 +40,11 @@ typedef struct TevStage {
      u8 ras;      // RAS_*
      u8 ras_swap[4], tex_swap[4]; // source component of r, g, b, a
@@ -4637,7 +4953,7 @@ index 14cf3b9..a0b2742 100644
  } TevStage;
  
  // Cached by its bytes: clear it with memset before filling it. An input id below 0 means the value is in the
-@@ -50,14 +55,39 @@ typedef struct TevConfig {
+@@ -50,14 +55,40 @@ typedef struct TevConfig {
      u8 fog_ortho; // orthographic projection
      s8 kin[4];    // FP input of K0-K3, as (r, g, b, a)
      s8 rin[4];    // FP input of the start value of PREV, REG0, REG1, REG2
@@ -4660,6 +4976,7 @@ index 14cf3b9..a0b2742 100644
 +    s8 lin_post;   // the alpha is then multiplied by component lin_post_c of this interpolant, -1: not
 +    u8 lin_post_c;
 +    u8 lin_swz[4]; // the texel's components
++    u8 fog_last;   // the fog goes onto what the stages before the last one make
 +    u8 alpha_dead; // the draw uses the result's alpha for nothing
      TevStage st[16];
 +    // Dusklight PS3, indirect texturing: the indirect stages (texture unit, texcoord, the texcoord's scale), the three
@@ -4677,7 +4994,7 @@ index 14cf3b9..a0b2742 100644
      float kval[4][4];
      float reg[4][4];
      float fog_param[4];
-@@ -66,12 +96,44 @@ typedef struct TevConfig {
+@@ -66,14 +97,47 @@ typedef struct TevConfig {
      float tco;       // the offset, in texture widths
  } TevConfig;
  
@@ -4721,7 +5038,10 @@ index 14cf3b9..a0b2742 100644
 +void tev_set_ind_fast(bool on);
  // CPU reference for one pixel: ras[2] = vertex colours, tex[unit] = the texel each unit returns, depth = window
  // z in 0..1. kval, reg and the fog values are always taken from the config here.
++extern float tev_ref_gap; // the least distance of two values its compares saw (to be set before)
  void tev_ref(const TevConfig* cfg, const float ras[2][4], const float tex[8][4], float depth, float out[4]);
+ 
+ // EFB copy colour matrix: out = round(t * mask) / mask * M + add (colmat[28], as Dolphin's TextureCacheBase).
 diff --git a/ps3/gx/vx_shared.h b/ps3/gx/vx_shared.h
 index 96caff86a..d30343daf 100644
 --- a/ps3/gx/vx_shared.h
@@ -5727,7 +6047,7 @@ index 7fc68a7..aae2f5d 100644
  {
      uint64_t t;
 diff --git a/ps3/tests/prog_test.c b/ps3/tests/prog_test.c
-index 62d65b5..90a5188 100644
+index 62d65b5..3f2f8a1 100644
 --- a/ps3/tests/prog_test.c
 +++ b/ps3/tests/prog_test.c
 @@ -38,6 +38,9 @@ static bool close(float a, float b, float tol)
@@ -5826,16 +6146,28 @@ index 62d65b5..90a5188 100644
          cfg.kin[i] = -1;
          cfg.rin[i] = -1;
          if ((rnd() & 1) && slot < 7) {
-@@ -246,7 +290,7 @@ static void tev_case(int n)
+@@ -246,7 +290,11 @@ static void tev_case(int n)
              cb[j]->clamp = rnd() & 1;
              cb[j]->dest = (u8) (rnd() % 4);
          }
 -        st->tex = (rnd() % 3) ? (s8) (rnd() % 8) : -1;
++        if (rnd() % 8 == 0) {
++            st->col.op = 2;
++            st->col.bias = st->col.scale = 0;
++        }
 +        st->tex = (rnd() % 3) ? (s8) (rnd() % (n & 2 ? 2 : 8)) : -1;
          st->texcoord = (u8) (rnd() % 2);
          st->ras = (u8) (rnd() % 3);
          for (k = 0; k < 4; k++) {
-@@ -278,6 +322,22 @@ static void tev_case(int n)
+@@ -260,6 +308,7 @@ static void tev_case(int n)
+         static const u8 types[] = { FOG_LINEAR, FOG_EXP, FOG_EXP2, FOG_REV_EXP, FOG_REV_EXP2 };
+ 
+         cfg.fog = types[rnd() % 5];
++        cfg.fog_last = cfg.nstages > 1 && rnd() % 4 == 0;
+         cfg.fog_ortho = rnd() & 1;
+         cfg.fog_param[0] = cfg.fog_ortho ? frand(0.5f, 2.0f) / 16777216.0f : frand(0.5f, 2.0f) * 16777216.0f;
+         cfg.fog_param[1] = frand(1.6e7f, 3.3e7f);
+@@ -278,6 +327,22 @@ static void tev_case(int n)
              memcpy(in[FIN_TC0 + slot++], cfg.fog_color, 16);
          }
      }
@@ -5858,7 +6190,7 @@ index 62d65b5..90a5188 100644
      for (i = 0; i < 2; i++) {
          for (k = 0; k < 4; k++) {
              ras[i][k] = frand(0.0f, 1.0f);
-@@ -289,8 +349,12 @@ static void tev_case(int n)
+@@ -289,8 +354,12 @@ static void tev_case(int n)
              tx.tex[i][k] = frand(0.0f, 1.0f);
          }
      }
@@ -5872,12 +6204,16 @@ index 62d65b5..90a5188 100644
      if (tev_gen(&cfg, &fp) < 0) {
          printf("tev case %d: generation failed (error %d)\n", n, fp.err);
          tev_fail++;
-@@ -298,9 +362,17 @@ static void tev_case(int n)
+@@ -298,9 +367,21 @@ static void tev_case(int n)
      }
      words = fp_ucode(&fp, ucode, 8192);
      fp_run(ucode, words, (const float(*)[4]) in, sample, &tx, out, NULL);
 -    tev_ref(&cfg, (const float(*)[4]) ras, (const float(*)[4]) tx.tex, depth, ref);
++    tev_ref_gap = 1.0f;
 +    tev_ref(&was, (const float(*)[4]) ras, (const float(*)[4]) tx.tex, depth, ref);
++    if (tev_ref_gap < 2.0f * tev_tol) {
++        return; // too close to call
++    }
 +    if (cfg.alpha_dead) {
 +        out[3] = ref[3];
 +    }
@@ -5892,7 +6228,7 @@ index 62d65b5..90a5188 100644
              if (tev_fail < 10) {
                  printf("tev case %d component %d: %g, reference %g (%d stages, fog %d)\n", n, k, out[k], ref[k],
                         cfg.nstages, cfg.fog);
-@@ -311,6 +383,176 @@ static void tev_case(int n)
+@@ -311,6 +392,176 @@ static void tev_case(int n)
      }
  }
  
@@ -6069,7 +6405,7 @@ index 62d65b5..90a5188 100644
  // The menu erase's white Z8 texture, 24-bit carries, and fog with early depth.
  // Expected depth uses integer arithmetic, independently of the generated float operations.
  static void ztex_case(int n)
-@@ -380,7 +622,7 @@ static void ztex_case(int n)
+@@ -380,7 +631,7 @@ static void ztex_case(int n)
          return;
      }
      for (i = 0; i < 4; i++) {
@@ -6078,7 +6414,7 @@ index 62d65b5..90a5188 100644
              if (ztex_fail < 10) {
                  printf("ztex case %d: colour %d is %g, expected %g\n", n, i, out[i], ref[i]);
              }
-@@ -390,6 +632,49 @@ static void ztex_case(int n)
+@@ -390,6 +641,49 @@ static void ztex_case(int n)
      }
  }
  
@@ -6128,7 +6464,7 @@ index 62d65b5..90a5188 100644
  int main(void)
  {
      int i;
-@@ -399,14 +684,46 @@ int main(void)
+@@ -399,14 +693,46 @@ int main(void)
      for (i = 0; i < XF_CASES + XF_EMBOSS_CASES; i++) {
          xf_case(i);
      }

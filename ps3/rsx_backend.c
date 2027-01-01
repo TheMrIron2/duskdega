@@ -1133,6 +1133,11 @@ static u32 tc_proj_bits(const GpState* s, u32 numtexgens)
     return bits;
 }
 
+// A bit the GameCube's register does not have: the fog comes before the last stage (J3DPacket.cpp, water).
+#define WATER_FOG 0x100
+volatile int ps3_opt_water = 1; // lab: 0 draws the shine and the bent picture one after the other
+unsigned ps3_water_merged;
+
 static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, float vals[XF_TEV_CONSTS][4],
                      u32* mask, TevLin* lin)
 {
@@ -1211,6 +1216,11 @@ static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, 
         st->alp.clamp = (ac >> 19) & 1;
         st->alp.scale = (ac >> 20) & 3;
         st->alp.dest = (ac >> 22) & 3;
+        if (st->col.bias == 3 && st->col.op == 0 && st->col.scale == 0) {
+            // GX_TEV_COMP_R8_GT, the glints on water.
+            st->col.op = 2;
+            st->col.bias = 0;
+        }
         if (st->col.bias == 3 || st->alp.bias == 3) {
             unsupported(U_TEV_COMPARE, "a TEV compare stage");
             if (st->col.bias == 3) {
@@ -1269,6 +1279,7 @@ static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, 
     if (cfg->fog == 1 || cfg->fog == 3) {
         cfg->fog = FOG_NONE;
     }
+    cfg->fog_last = cfg->fog != FOG_NONE && (s->bp[0xF5] & WATER_FOG) != 0;
     lin->out = 0;
     if (ps3_opt_tevlin && tco == 0 && ((s->bp[0xF5] >> 2) & 3) != ZT_ADD && ((s->bp[0xF5] >> 2) & 3) != ZT_REPLACE) {
         plain = *cfg;
@@ -1466,7 +1477,7 @@ static u32 tev_key(const GpState* s, u32 numtexgens, u32 tco, u32 key[TEV_KEY_WO
     key[2] = zop == ZT_ADD || zop == ZT_REPLACE ? s->bp[0xF5] & 0xF : 0;
     key[3] = key[2] != 0 ? s->bp[0xF4] & 0xFFFFFF : 0;
     key[4] = tco | regs_unit(s) << 24;
-    key[5] = (u32) (ps3_opt_ind != 0) << 8 | (key[2] != 0 ? s->bp[0x43] & 0x40 : 0) | (ps3_opt_tevlin ? 2 : 0) | (alpha_unused(s) ? 8 : 0) | (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0 ? 1 : 0);
+    key[5] = (u32) (ps3_opt_ind != 0) << 8 | (key[2] != 0 ? s->bp[0x43] & 0x40 : 0) | (ps3_opt_tevlin ? 2 : 0) | (alpha_unused(s) ? 8 : 0) | (s->bp[0xF5] & WATER_FOG ? 16 : 0) | (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0 ? 1 : 0);
     return n;
 }
 
@@ -8026,6 +8037,10 @@ static void twin_frame(u32 xfb)
                 (u32) (twin_us[3] / 9576), dev_ring_used >> 10, twin_skipped[0] / 120, twin_skipped[1] / 120);
         twin_skipped[0] = twin_skipped[1] = 0;
         copy_log();
+        if (ps3_water_merged != 0) {
+            ps3_log("backend: %u water surfaces drawn in one in 120 frames\n", ps3_water_merged);
+            ps3_water_merged = 0;
+        }
         if (reader.left != 0) {
             ps3_log("backend: %u screen copies left out in 120 frames: nothing that reads them was in view\n", reader.left);
             reader.left = 0;

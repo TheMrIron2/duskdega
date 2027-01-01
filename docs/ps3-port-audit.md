@@ -639,6 +639,29 @@ found. Commits e35ad35 and ee7ce2c have both versions.
 kept for textures then do not, by at least 0.9 MiB ("no local memory for
 41943040 bytes" in the log). They would also need a picture of about 10 ms.
 
+**Water, one draw less.** Nothing mirrors the scene for a reflection: the
+fishing pond has an upside-down copy of its landscape modelled below the water,
+and Hyrule Field, Lake Hylia and Ordon have none. What costs is the surface, up
+to four layers over the same pixels: the bed, the murk, the shine (`MA09`, which
+multiplies) and the bent picture (`MA02`, a copy of the screen that hides all
+below it).
+
+- **The shine did nothing.** Its glints come from a TEV compare, which the
+  backend did not have, so it multiplied the whole surface by 1. The compare
+  (`GX_TEV_COMP_R8_GT`) is now drawn: water has its glints, and is a little
+  darker between them. Other compares are still left out; one in the temples is
+  logged ("a TEV compare stage").
+- **Shine and bent picture are one draw**, with blending off
+  (`J3DPacket.cpp`): the shine waits for the picture's turn and has it as a
+  third stage. Only where the two surfaces have the same extent and the picture
+  is opaque, so rooms with a see-through picture (Forest Temple) keep two.
+- **The murk stays a draw of its own.** Ripples and heat haze read the same copy
+  later, and need the murk in it. The copy no longer has the shine.
+
+The lab's `opt water 0` draws the layers apart. In RPCS3 the two look the same
+in the pond, Lakebed Temple, Goron Mines and Ordon; the time on a PS3 is not
+measured.
+
 Next: that time, the leaves (4.3 ms), the final pass (2 ms) and the minimap (0.7
 to 0.9 ms).
 

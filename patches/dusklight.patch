@@ -326,7 +326,7 @@ index ffc7568846..7060d4b96c 100644
  
  #endif /* J2DSCREEN_H */
 diff --git a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h
-index 4ba3cc8023..68bcb10fe7 100644
+index 4ba3cc8023..e880ed1625 100644
 --- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h
 +++ b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShape.h
 @@ -97,6 +97,13 @@ public:
@@ -343,6 +343,16 @@ index 4ba3cc8023..68bcb10fe7 100644
  protected:
      /* 0x04 */ u16 mUseMtxIndex;
  };
+@@ -196,6 +203,9 @@ public:
+     J3DMaterial* getMaterial() const { return mMaterial; }
+     u16 getIndex() const { return mIndex; }
+     u32 getTexMtxLoadType() const { return mFlags & 0xF000; }
++#if DUSK_PLATFORM_PS3
++    u32 getMtxIdxRegA() const { return mCurrentMtx.getMtxIdxRegA(); }
++#endif
+     u16 getMtxGroupNum() const { return mMtxGroupNum; }
+     J3DShapeDraw* getShapeDraw(u16 idx) { return mShapeDraw[idx]; }
+     J3DShapeMtx* getShapeMtx(u16 idx) { return mShapeMtx[idx]; }
 diff --git a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h b/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h
 index 2b7ad8ad35..40b7bd5e32 100644
 --- a/libs/JSystem/include/JSystem/J3DGraphBase/J3DShapeMtx.h
@@ -1135,10 +1145,181 @@ index 1bfb22e73e..bd39cc29be 100644
          J3DGDSetTexTlut(GXTexMapID(param_0), (param_0 << 13) + 0xf0000, GXTlutFmt(resTIMG->colorFormat));
      }
 diff --git a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
-index fb82b8244d..e95d5b3ae7 100644
+index fb82b8244d..34a1c00c7b 100644
 --- a/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
 +++ b/libs/JSystem/src/J3DGraphBase/J3DPacket.cpp
-@@ -397,9 +397,19 @@ void J3DShapePacket::draw() {
+@@ -210,8 +210,158 @@ bool J3DMatPacket::isSame(J3DMatPacket* pOther) const {
+     return mMaterialID == pOther->mMaterialID && (mMaterialID & 0x80000000) == 0;
+ }
+ 
++#if DUSK_PLATFORM_PS3
++// Water is two layers over the same surface: the shine (materials MA09), which the picture is multiplied by, and later the
++// bent picture (MA02), a copy of the screen that hides all below it. Where the two surfaces are the same, one draw does both,
++// without mixing: the shine waits for the bent picture's turn, and has it as one more stage.
++extern "C" volatile int ps3_opt_water; // rsx_backend.c
++extern "C" unsigned ps3_water_merged;
++extern "C" unsigned ps3_frame_serial;
++
++namespace {
++struct WaterLayer {
++    J3DMatPacket* packet;
++    J3DMatPacket* waits; // for this one, the shine
++    unsigned frame;
++    bool bent;
++};
++WaterLayer sWater[16];
++J3DMatPacket* sBent; // while a shine is drawn with it
++
++bool waterFits(const J3DMatPacket* shine, const J3DMatPacket* bent) {
++    const Vec* a0 = shine->getShapePacket()->getShape()->getMin();
++    const Vec* a1 = shine->getShapePacket()->getShape()->getMax();
++    const Vec* b0 = bent->getShapePacket()->getShape()->getMin();
++    const Vec* b1 = bent->getShapePacket()->getShape()->getMax();
++    const u32 type = shine->getShapePacket()->getShape()->getTexMtxLoadType();
++    // The pond's bent picture reaches 11 m into the shore.
++    return (type == 0 || type == 0x2000) && type == bent->getShapePacket()->getShape()->getTexMtxLoadType() &&
++           __builtin_fabsf(a0->x - b0->x) < 1100.0f && __builtin_fabsf(a1->x - b1->x) < 1100.0f &&
++           __builtin_fabsf(a0->z - b0->z) < 1100.0f && __builtin_fabsf(a1->z - b1->z) < 1100.0f &&
++           __builtin_fabsf(a0->y - b0->y) < 12.0f && __builtin_fabsf(a1->y - b1->y) < 12.0f;
++}
++
++void waterBP(u32 mask, u32 value) {
++    J3DFifoLoadBPCmd(0xFE000000 | mask);
++    J3DFifoLoadBPCmd(value);
++}
++
++void waterXF(u16 reg, u32 value) {
++    J3DFifoLoadXFCmdHdr(reg, 1);
++    GXCmd1u32(value);
++}
++
++// After the shine's own setup: what bends its texels is what bends the picture, and a third stage multiplies the picture by
++// the shine.
++void waterStage(const J3DMatPacket* bent, const J3DShape* shape) {
++    bent->mpTexture->loadGX(bent->getMaterial()->getTevBlock()->getTexNo(1), GX_TEXMAP2);
++    bent->mpTexture->loadGX(bent->getMaterial()->getTevBlock()->getTexNo(0), GX_TEXMAP3);
++    // The picture's texcoord is the position on the screen. Either its matrix has the camera in it, or it comes second, after
++    // the position's own (J3DShape's type 0x2000).
++    const bool second = shape->getTexMtxLoadType() == 0x2000;
++    GXLoadTexMtxImm(bent->getMaterial()->getTexMtx(0)->getMtx(), second ? GX_PTTEXMTX3 : GX_TEXMTX3, GX_MTX3x4);
++    GXLoadTexMtxImm(bent->getMaterial()->getTexMtx(1)->getMtx(), second ? GX_PTTEXMTX2 : GX_TEXMTX2,
++                    second ? GX_MTX3x4 : GX_MTX2x4);
++    waterBP(0x3C0F, 2 << 10 | 4);       // three stages, four texcoords
++    J3DFifoLoadBPCmd(0x29000000 | 7 << 7 | 1 << 6 | 3 << 3 | 3);
++    J3DFifoLoadBPCmd(0xC4000000 | 1 << 19 | 15 << 12 | 0 << 8 | 8 << 4 | 15); // the one before times the texel
++    J3DFifoLoadBPCmd(0xC5000000 | 1 << 19 | 7 << 13 | 7 << 10 | 7 << 7 | 0 << 4);
++    J3DFifoLoadBPCmd(0x12000000 | 1 << 9 | 7 << 4);
++    waterBP(0x100, 0xF5000100);         // the fog is the shine's: the picture has its own in it
++    waterBP(0x803, 0x41000000);
++    waterXF(0x103F, 4);
++    waterXF(0x1043, 1 << 1 | 1 << 2);   // from the position, s and t over q
++    waterXF(0x1053, second ? GX_PTTEXMTX3 - GX_PTTEXMTX0 : GX_PTIDENTITY - GX_PTTEXMTX0);
++    u32 matrices = shape->getMtxIdxRegA() & ~(0x3Fu << 24);
++    if (!second) {
++        matrices = (matrices & ~(0x3Fu << 18)) | GX_TEXMTX2 << 18 | GX_TEXMTX3 << 24;
++    }
++    J3DFifoLoadCPCmd(0x30, matrices);
++    waterXF(0x1018, matrices);
++    J3DShape::sEnvelopeFlag = false; // after a skinned shape drawFast would load the shape's own again
++}
++
++// True: the packet has been drawn, or will be with another.
++bool waterTurn(J3DMatPacket* packet) {
++    WaterLayer* l = nullptr;
++    bool drawn = false;
++    for (WaterLayer& w : sWater) {
++        if (w.packet == packet && ps3_frame_serial - w.frame <= 1) {
++            l = &w;
++        }
++    }
++    if (l == nullptr) {
++        return false;
++    }
++    for (WaterLayer& w : sWater) {
++        if (w.packet == nullptr || ps3_frame_serial - w.frame > 1 || w.bent == l->bent) {
++            continue;
++        }
++        if (!l->bent) {
++            if (waterFits(packet, w.packet)) {
++                l->waits = w.packet;
++                return true;
++            }
++        } else if (w.waits == packet) {
++            w.waits = nullptr;
++            sBent = packet;
++            w.packet->draw();
++            sBent = nullptr;
++            J3DFifoLoadBPCmd(0x12000000);
++            waterBP(0x100, 0xF5000000);
++            ps3_water_merged++;
++            drawn = true;
++        }
++    }
++    return drawn;
++}
++} // namespace
++
++// Told each frame of a model's layers, before they are drawn.
++void J3DPs3WaterLayer(J3DModel* model, u16 no, bool bent) {
++    J3DMatPacket* packet = model->getMatPacket(no);
++    J3DMaterial* material = packet->getMaterial();
++    if (packet->getShapePacket() == nullptr || packet->getShapePacket()->getShape() == nullptr ||
++        material->getIndBlock()->getIndTexStageNum() != 1 || material->getTevStageNum() != (bent ? 1 : 2) ||
++        material->getTexGenNum() != (bent ? 2u : 3u) || packet->getShapePacket()->getTexMtxObj() != nullptr) {
++        return;
++    }
++    if (bent) {
++        // Nothing shows through it? The file's filling counts as colors: words, to a multiple of 32 bytes.
++        J3DVertexData& v = model->getModelData()->getVertexData();
++        const GXColor* colors = v.getVtxColorArray(0);
++        if (material->getTevKColor(3)->a != 255 || colors == nullptr || v.getColNum() > 2048) {
++            return;
++        }
++        for (u32 i = 0; i < v.getColNum() && std::memcmp(&colors[i], "This", 4) != 0; i++) {
++            if (colors[i].a != 255) {
++                return;
++            }
++        }
++    }
++    WaterLayer* at = nullptr;
++    for (WaterLayer& w : sWater) {
++        if (w.packet == packet) {
++            at = &w;
++            break;
++        }
++        if (at == nullptr && (w.packet == nullptr || ps3_frame_serial - w.frame > 1)) {
++            at = &w;
++        }
++    }
++    if (at != nullptr) {
++        *at = {packet, nullptr, ps3_frame_serial, bent};
++    }
++}
++#endif
++
+ void J3DMatPacket::draw() {
+     ZoneScoped;
++#if DUSK_PLATFORM_PS3
++    if (ps3_opt_water && sBent == nullptr && waterTurn(this)) {
++        return;
++    }
++#endif
+ #if TARGET_PC 
+     j3dSys.setTexture(mpTexture);
+ #endif
+@@ -232,6 +382,11 @@ void J3DMatPacket::draw() {
+     packet->mpModel->getVertexBuffer()->setArray();
+ #endif
+     packet->getShape()->loadPreDrawSetting();
++#if DUSK_PLATFORM_PS3
++    if (sBent != nullptr) {
++        waterStage(sBent, packet->getShape());
++    }
++#endif
+ 
+     while (packet != NULL) {
+         if (packet->getDisplayListObj() != NULL) {
+@@ -397,9 +552,19 @@ void J3DShapePacket::draw() {
      }
  }
  
