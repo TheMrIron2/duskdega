@@ -1,10 +1,12 @@
 #include "warp_bridge.hpp"
+#include "m_Do/m_Do_ext.h"
 
 #include <vector>
 
 #include "SSystem/SComponent/c_math.h"
 #include "d/d_com_inf_game.h"
 #include "f_op/f_op_actor_mng.h"
+#include "JSystem/JKernel/JKRExpHeap.h"
 #include "JSystem/JUtility/JUTGamePad.h"
 #include "d/actor/d_a_e_warpappear.h"
 #include "d/d_menu_window.h"
@@ -164,6 +166,70 @@ void logActors() {
         },
         nullptr);
     std::printf("lab: actors: %d\n", count);
+}
+
+// What each of the game's heaps holds. What is never used is memory the rest of the port could have.
+static void logHeap(JKRHeap* heap, int depth) {
+    const u32 type = heap->getHeapType();
+    const u32 size = heap->getHeapSize(), left = heap->getTotalFreeSize();
+    std::printf("heap: %*s%s (%c%c%c%c): %u KB, used %u, largest free %u\n", depth * 2, "", heap->getName(), type >> 24,
+                type >> 16 & 255, type >> 8 & 255, type & 255, size >> 10, (size - left) >> 10,
+                static_cast<unsigned>(heap->getFreeSize()) >> 10);
+    u32 small = 0, smallBytes = 0;
+    for (JSUTree<JKRHeap>* i = heap->getHeapTree().getFirstChild(); i != nullptr; i = i->getNextChild()) {
+        JKRHeap* child = i->getObject();
+        if (child->getHeapSize() < 256 * 1024) {
+            small++;
+            smallBytes += child->getHeapSize();
+        } else {
+            logHeap(child, depth + 1);
+        }
+    }
+    if (small != 0) {
+        std::printf("heap: %*s%u small heaps: %u KB\n", depth * 2 + 2, "", small, smallBytes >> 10);
+    }
+    if (type == 'EXPH') {
+        // The blocks by size: few sizes say whose they are.
+        u32 count[5] = {}, bytes[5] = {};
+        for (auto* b = static_cast<JKRExpHeap*>(heap)->getUsedHead(); b != nullptr; b = b->getNextBlock()) {
+            const u32 n = b->getSize();
+            const int k = n >= 1 << 20 ? 4 : n >= 256 << 10 ? 3 : n >= 64 << 10 ? 2 : n >= 4 << 10 ? 1 : 0;
+            count[k]++;
+            bytes[k] += n;
+            if (n >= 384 << 10) {
+                std::printf("heap: %*sblock %p: %u KB\n", depth * 2 + 2, "", b->getContent(), n >> 10);
+            }
+        }
+        std::printf("heap: %*sblocks: below 4 KB %u (%u KB), to 64 %u (%u), to 256 %u (%u), to 1024 %u (%u), above %u (%u)\n",
+                    depth * 2 + 2, "", count[0], bytes[0] >> 10, count[1], bytes[1] >> 10, count[2], bytes[2] >> 10,
+                    count[3], bytes[3] >> 10, count[4], bytes[4] >> 10);
+    }
+}
+
+void logHeaps() {
+    logHeap(JKRHeap::getRootHeap(), 0);
+}
+
+// The least free memory of each large heap, so their sizes (m_Do_machine.cpp) can be judged by what play really needs.
+void watchHeaps() {
+    static u32 tick, least[4] = {~0u, ~0u, ~0u, ~0u};
+    if (++tick % 15 != 0) {
+        return;
+    }
+    JKRHeap* const heaps[4] = {mDoExt_getZeldaHeap(), mDoExt_getArchiveHeap(), mDoExt_getGameHeap(), mDoExt_getJ2dHeap()};
+    static const char* const names[4] = {"Zelda", "archive", "game", "2D"};
+    for (int i = 0; i < 4; ++i) {
+        if (heaps[i] == nullptr) {
+            continue;
+        }
+        const u32 left = static_cast<u32>(heaps[i]->getTotalFreeSize());
+        if (left + (256u << 10) < least[i] || (left < least[i] && left < 1u << 20)) {
+            least[i] = left;
+            std::printf("heap: least free in the %s heap: %u of %u KB (in one piece %u), stage %s\n", names[i], left >> 10,
+                        static_cast<unsigned>(heaps[i]->getHeapSize()) >> 10,
+                        static_cast<unsigned>(heaps[i]->getFreeSize()) >> 10, currentStage());
+        }
+    }
 }
 
 // Lab: turns a scene switch on (to see what an event shows).

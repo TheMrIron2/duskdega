@@ -238,7 +238,7 @@ namespace {
 constexpr std::uintptr_t MaxCopyTargetId = 0x10000;
 // Copy targets need RSX-mapped memory and the JSystem heaps are fully committed, so they come
 // from a static pool in .bss (mapped with the executable's data segment).
-constexpr std::uint32_t CopyPoolBytes = 6u << 20;
+constexpr std::uint32_t CopyPoolBytes = 2u << 20; // play has used 0.3 MB of it
 alignas(128) std::uint8_t copyPool[CopyPoolBytes];
 std::uint32_t copyPoolUsed = 0;
 struct CopyTarget {
@@ -248,6 +248,7 @@ struct CopyTarget {
 std::unordered_map<std::uintptr_t, CopyTarget> copyTargets;
 }
 
+extern "C" unsigned ps3_gx_copy_pool_used() { return copyPoolUsed; }
 extern "C" void* ps3_gx_resolve_copy_target(const void* data, std::uint32_t size) {
     const auto id = reinterpret_cast<std::uintptr_t>(data);
     if (id == 0 || id >= MaxCopyTargetId) {

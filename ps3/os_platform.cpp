@@ -13,8 +13,10 @@ void* MEM1End = nullptr;
 u32 __OSFpscrEnableBits = 0;
 
 namespace {
-constexpr u32 MaxArenaBytes = 128 * 1024 * 1024;
-constexpr u32 MinArenaBytes = 80 * 1024 * 1024;
+// What m_Do_machine.cpp's heaps add up to (system 18, archives 17.8, play 18, 2D 1), and 3 to spare. What is not taken
+// here is for the C heap and the RSX's buffers.
+constexpr u32 MaxArenaBytes = 58 * 1024 * 1024;
+constexpr u32 MinArenaBytes = 56 * 1024 * 1024;
 constexpr u32 AramBytes = 16 * 1024 * 1024;
 // RSX host buffers, texture staging, culling and the GP FIFO use about 25 MiB.
 // Leave room for Twin streams and histories (about 10 MiB at 60 fps), plus

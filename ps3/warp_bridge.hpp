@@ -47,6 +47,8 @@ void setStartState(const StartState& s);
 // Link's position (zeros without a player).
 void playerPosition(float out[3]);
 void logActors();
+void logHeaps(); // what the game's heaps hold
+void watchHeaps(); // once per tick: says when one of the large ones has less left than ever
 void switchOn(int no, int room);
 void actorSwitchOn(int proc);
 void logWapMaterials();

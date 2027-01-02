@@ -9731,22 +9731,44 @@ index 6bc98b28a7..69e20391cc 100644
  }
  
 diff --git a/src/m_Do/m_Do_machine.cpp b/src/m_Do/m_Do_machine.cpp
-index 3d0acca1a9..0d431ba03e 100644
+index 3d0acca1a9..7aafcf7f7d 100644
 --- a/src/m_Do/m_Do_machine.cpp
 +++ b/src/m_Do/m_Do_machine.cpp
-@@ -862,7 +862,12 @@ int mDoMch_Create() {
+@@ -855,14 +855,22 @@ int mDoMch_Create() {
+ 
+ #if TARGET_PC
+     // Change heap sizes to account for 64bit pointers & extra memory available.
++#if DUSK_PLATFORM_PS3
++    arenaSize = 18 * 1024 * 1024; // pointers are of 32 bits as on the GameCube; play takes 7 MB
++#else
+     arenaSize = 32 * 1024 * 1024;
++#endif
+     commandHeapSize *= 2;
+ #if DEBUG
+     dynamicLinkHeapSize *= 2;
  #endif
      archiveHeapSize *= 2;
      j2dHeapSize *= 2;
 +#if DUSK_PLATFORM_PS3
-+    gameHeapSize *= 6; // PS3: 256MB console, the arena is shared with the RSX FIFO
-+    gameHeapSize += 0x400000; // the Sacred Grove after Castle Town was 85 KB short
++    gameHeapSize = 18 * 1024 * 1024; // four times the GameCube's (Link's archive has 1.3 MB of it: setOriginalHeap)
 +#else
      gameHeapSize *= 20; // NOTE: increased from 2 to 20 to try to solve heap alloc crashes. maybe do a better fix later
 +#endif
  #endif
  
      JFWSystem::setSysHeapSize(arenaSize);
+@@ -962,7 +970,11 @@ int mDoMch_Create() {
+ 
+     JKRHeap* systemHeap = JKRGetSystemHeap();
+     s32 size = systemHeap->getFreeSize();
++#if DUSK_PLATFORM_PS3
++    size -= 0x80000; // the rest is for aligned copies of textures (ps3/aurora_gx_fifo.cpp)
++#else
+     size -= 0x10000;
++#endif
+     JUT_ASSERT(1549, size > 0);
+     JKRHeap* zeldaHeap = mDoExt_createZeldaHeap(size, systemHeap);
+     my_SysPrintHeap("ゼルダヒープ", zeldaHeap, size);
 diff --git a/src/m_Do/m_Do_main.cpp b/src/m_Do/m_Do_main.cpp
 index e713e1308d..d538359c5e 100644
 --- a/src/m_Do/m_Do_main.cpp

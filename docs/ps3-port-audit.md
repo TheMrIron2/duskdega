@@ -734,3 +734,70 @@ Each block of the log says `overlay: not shown`, or on how many pictures it was,
 the menu on how many, how much of the screen it covered and its RSX time. That
 time is not in "RSX pictures timed", nor in what antialiasing and effects adapt
 to, but it does count against 60 fps. RPCS3's value for it means nothing.
+
+## 7. Memory
+
+The process has 213 MB. Until January 2027 about 6 MB of it was left in play, though
+the GameCube ran the game in 24 MB and 16 MB of ARAM. The lab command `heaps`
+prints what each heap of the game holds. The waste was in sizes taken from the
+PC version, which allows for 64-bit pointers and for replaced models:
+
+| | Was | Used | Now |
+|---|---|---|---|
+| Arena, never claimed by any heap | 17.8 MB | 0 | 3 MB |
+| System and Zelda heap | 32 MB | 7 MB | 18 MB |
+| Link's archive heap (20 times the GameCube's) | 12.7 MB | 0.65 MB | 1.3 MB |
+| Game heap, without Link's archive heap | 17.1 MB | 7 MB | 16.7 MB |
+| Copies of the screen (they live in the RSX's memory) | 6 MB | 0.3 MB | 2 MB |
+| Room to decode textures of 1024×1024 | 9.3 MB | 2.4 MB | grows from 2.4 MB |
+| Table of a lab option (`watch`) | 3.4 MB | 0 | made on use |
+
+The arena went from 98 to 58 MB. The log has a line `heap: least free in the …
+heap` whenever one of the four large heaps has less left than ever, so the sizes
+can be judged by what play needs.
+
+Of the RSX's memory 40 MB was held back for textures before four samples a pixel
+were allowed, and four samples missed that by a little. Textures and copies have
+taken 22 MB at most: 32 MB is held back now, and four samples fit at 1080p.
+The display's depth buffer (8.4 MB) is gone: nothing tested or wrote it. When a
+texture still finds no room, copies of the screen that no draw has read for a
+second go, the oldest first; they used to stay for good.
+The fragment programs share one block of 1 MB: each in its own, they lay between
+the textures for good, and the START menu's picture of the screen (7.9 MB) found
+no room in one piece although enough was free.
+
+## 8. Water
+
+The shine (materials `MA09`) lets two patterns of noise drift over each other.
+Where one is brighter than the other the water glints. Two things made it blocky
+at 1080p:
+
+- The smaller levels of the noise are pictures of their own, with fewer glints
+  the further away. The GameCube chose the level for 448 lines. With 1080 the
+  levels came 1.3 steps too late, so the glints were too small and too many.
+  Dusklight on a PC finds such textures by comparing the levels (aurora's
+  `arb_mip_check`) and moves the choice: `tex_painted` does the same. It applies
+  to every texture, not only water's, and those have no more anisotropy than
+  the game asked for.
+- The comparison is all or nothing, and no antialiasing reaches inside a surface.
+  It now fades in over 128 shades. That is the same number of instructions: the
+  RSX doubles a result for free. Dusklight on a PC keeps the hard edge.
+
+`opt glint` (1 the fade, 2 the levels, 3 both) compares them in the lab.
+
+## 9. When the picture stands still
+
+The scratch picture (minimap, shadows, glow) has memory for 1120 lines at 1080p,
+but was given the EFB's height, 1273. Passes that clear the whole target wrote 153
+lines beyond it, three times a frame. Right behind it lay an entry of the RSX
+allocator's list of free blocks, which the allocator keeps in the RSX's own memory.
+The next allocation that came to that entry crashed (seen in RPCS3 on START) or
+could go round for ever. That fits a freeze on a PS3 in Ordon on 2 January 2027:
+the GP thread did not come back, the RSX was idle and memory was free. The target
+is now as high as its memory. A pattern written behind it stayed whole through the
+pond, Ordon and the menu, and was overwritten at once without the limit.
+
+A wait for an SPU job had no limit. After 50 ms all SPUs of the queue are now
+woken again (`waking the SPUs`), and after a second the job counts as lost: the
+queue is given up and its work goes to the PPU until its jobs are done after all. If the main loop stands still for
+3 s, lines beginning `STALL:` say where each thread and queue is.

@@ -32,6 +32,7 @@ extern "C" {
 }
 #include "warp_bridge.hpp"
 #include "warp_layers.hpp"
+extern "C" unsigned ps3_gx_copy_pool_used(); // aurora_gx_fifo.cpp
 #include <dolphin/dvd.h>
 #include "xmb_icon.hpp"
 
@@ -39,7 +40,7 @@ extern "C" {
 extern const char* ps3_stage_name(int id);
 unsigned ps3_mtx_selftest(unsigned n, unsigned ticks[2]);
 extern unsigned ps3_anm_check[4];
-extern volatile int ps3_opt_grass, ps3_opt_trisort, ps3_opt_copyhide, ps3_opt_water, ps3_opt_glow, ps3_opt_shine, ps3_opt_flower, ps3_opt_minimap, ps3_opt_mixer, ps3_opt_latesync, ps3_opt_mixskip, ps3_opt_grass_spu, ps3_opt_mix_spu, ps3_opt_mix_check, ps3_opt_pipeline, ps3_opt_vtx_split, ps3_opt_bloom_merge, ps3_opt_alphakill, ps3_opt_fastload, ps3_opt_jpafast, ps3_opt_ptclspu, ps3_opt_longframe, ps3_opt_mtxspu, ps3_opt_cloudtrim, ps3_opt_cloudlayer, ps3_opt_dofskip, ps3_opt_mtxvec, ps3_opt_tevlin, ps3_opt_fptest, ps3_opt_zones, ps3_opt_gxrepeat, ps3_opt_mapcache, ps3_opt_skylast, ps3_opt_gpuprof, ps3_opt_gpudraws, ps3_opt_scanout, ps3_opt_prepass, ps3_opt_zcomp, ps3_opt_cull, ps3_opt_gxbatch, ps3_opt_wholeload, ps3_opt_presentq, ps3_opt_interpcheck, ps3_opt_ind, ps3_opt_atest2, ps3_ind_dump, ps3_flicker_probe, ps3_flicker_done, ps3_opt_bakedmatch, ps3_exit_mode;
+extern volatile int ps3_opt_grass, ps3_opt_trisort, ps3_opt_copyhide, ps3_opt_water, ps3_opt_glow, ps3_opt_shine, ps3_opt_glint, ps3_opt_flower, ps3_opt_minimap, ps3_opt_mixer, ps3_opt_latesync, ps3_opt_mixskip, ps3_opt_grass_spu, ps3_opt_mix_spu, ps3_opt_mix_check, ps3_opt_pipeline, ps3_opt_vtx_split, ps3_opt_bloom_merge, ps3_opt_alphakill, ps3_opt_fastload, ps3_opt_jpafast, ps3_opt_ptclspu, ps3_opt_longframe, ps3_opt_mtxspu, ps3_opt_cloudtrim, ps3_opt_cloudlayer, ps3_opt_dofskip, ps3_opt_mtxvec, ps3_opt_tevlin, ps3_opt_fptest, ps3_opt_zones, ps3_opt_gxrepeat, ps3_opt_mapcache, ps3_opt_skylast, ps3_opt_gpuprof, ps3_opt_gpudraws, ps3_opt_scanout, ps3_opt_prepass, ps3_opt_zcomp, ps3_opt_cull, ps3_opt_gxbatch, ps3_opt_wholeload, ps3_opt_presentq, ps3_opt_interpcheck, ps3_opt_ind, ps3_opt_atest2, ps3_ind_dump, ps3_flicker_probe, ps3_flicker_done, ps3_opt_bakedmatch, ps3_exit_mode;
 extern unsigned char* ps3_flicker_buf;
 extern unsigned ps3_flicker_n;
 extern "C" volatile int dev_far_clip; // rsxdev_cell.c: the far plane cuts (1) or clamps (0)
@@ -1066,6 +1067,7 @@ extern "C" unsigned ps3_frame_interval(void) {
     // Only where the loop runs one game tick a turn; the interpolated modes count the time instead.
     static unsigned coveredTicks = 0;
     static uint64_t coveredSince = 0;
+    ps3::warp::watchHeaps();
     const bool covered = ps3::warp::loadingCovered();
     if (covered) {
         if (coveredTicks++ == 0) {
@@ -1366,6 +1368,7 @@ bool command(const char* line) {
         else if (!std::strcmp(a, "water")) ps3_opt_water = n1;
         else if (!std::strcmp(a, "glow")) { ps3_opt_glow = n1; gx_rsx_set_scaled_copies(1); }
         else if (!std::strcmp(a, "shine")) ps3_opt_shine = n1;
+        else if (!std::strcmp(a, "glint")) ps3_opt_glint = n1;
         else if (!std::strcmp(a, "longframe")) ps3_opt_longframe = n1;
         else if (!std::strcmp(a, "mtxspu")) ps3_opt_mtxspu = n1;
         else if (!std::strcmp(a, "cloudtrim")) ps3_opt_cloudtrim = n1;
@@ -1463,6 +1466,9 @@ bool command(const char* line) {
         }
     } else if (!std::strcmp(cmd, "actors")) {
         ps3::warp::logActors();
+    } else if (!std::strcmp(cmd, "heaps")) {
+        ps3::warp::logHeaps();
+        std::printf("heap: screen copies' pool: %u KB of 2048 used\n", ps3_gx_copy_pool_used() >> 10);
     } else if (!std::strcmp(cmd, "status")) {
         std::printf("lab: status: stage %s room %d, player %s, game menu %s, scene %s; %s\n", ps3::warp::currentStage(),
                     ps3::warp::currentRoom(), ps3::warp::playerLoaded() ? "loaded" : "not loaded",
