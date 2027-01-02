@@ -844,7 +844,8 @@ void ps3_perf_heartbeat(void)
     last_spu_waits = ps3_prof.spu_waits;
 }
 
-// The main loop shows no frame (ps3/lab.cpp's watchdog): where the renderer's threads are.
+// The main loop stands still (ps3/app_files.cpp's safety thread): where the renderer's threads are.
+void ps3_spujob_report(void);
 void ps3_gx_stall_report(unsigned seconds)
 {
     GpStats gp;
@@ -852,7 +853,7 @@ void ps3_gx_stall_report(unsigned seconds)
 
     gp_get_stats(&gp);
     gx_rsx_get_stats(&rsx);
-    printf("lab: STALL %u s without a frame: main waits %u (0 not in GX, 2 GP to drain the ring, 3 an EFB copy), ring "
+    printf("STALL: %u s without a frame: main waits %u (0 not in GX, 2 GP to drain the ring, 3 an EFB copy), ring "
            "space wait %u; GP waits %u (0 working, 1 ring data, 2 a flip, 3 an RSX label), GP step %s, opcode %02x, "
            "draw %u; totals: %u GX draws, %u presents\n",
            seconds, ps3_diag.main_wait, ps3_diag.ring_space_wait, ps3_diag.gp_wait,
@@ -863,12 +864,13 @@ void ps3_gx_stall_report(unsigned seconds)
         int i;
         const int n = ps3_where_depth < 8 ? ps3_where_depth : 8;
 
-        printf("lab: STALL main thread inside %d processes (step %d):", ps3_where_depth, ps3_where_step);
+        printf("STALL: main thread inside %d processes (step %d):", ps3_where_depth, ps3_where_step);
         for (i = 0; i < n; i++) {
             printf(" [%s profile %d]", kinds[(ps3_where[i] >> 16) & 3], ps3_where[i] & 0xFFFF);
         }
         printf("\n");
     }
+    ps3_spujob_report();
 }
 
 // Lab A/B switches (ps3/debug_menu.cpp `opt`): each turns one piece of work off (or the late sync on), so a run on

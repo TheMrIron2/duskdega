@@ -3,37 +3,16 @@
 #include <cell/cell_fs.h>
 #include <cstdio>
 #include <cstring>
-#include <atomic>
-#include <thread>
-#include <sys/systime.h>
 
 #include "app_files.hpp"
 #include "ps3lab.h"
 
 extern "C" void ps3_log_tee_lab(void);
-extern "C" void ps3_gx_stall_report(unsigned seconds);
 
 namespace ps3::lab {
 namespace {
 bool on = false;
 bool firstFrame = true;
-std::atomic<unsigned> frames{0};
-
-// No frame for 5 s: say where the renderer's threads are, every 5 s while it lasts. Loads keep the main loop
-// running, so a silence this long is a stall.
-void watchdog() {
-    unsigned last = frames.load(), quiet = 0;
-    for (;;) {
-        sysUsleep(1000000);
-        const unsigned now = frames.load();
-        if (now != last || now == 0) {
-            last = now;
-            quiet = 0;
-        } else if (++quiet % 5 == 0) {
-            ps3_gx_stall_report(quiet);
-        }
-    }
-}
 } // namespace
 
 void init() {
@@ -48,7 +27,6 @@ void init() {
     on = true;
     ps3_log_tee_lab();
     ps3lab_mark("boot");
-    std::thread(watchdog).detach();
     std::puts("Dusklight PS3: lab link on (TCP 40404)");
 }
 
@@ -61,7 +39,6 @@ void frame() {
         return;
     }
     ps3lab_frame();
-    frames.fetch_add(1, std::memory_order_relaxed);
     if (firstFrame) {
         firstFrame = false;
         ps3lab_mark("present");

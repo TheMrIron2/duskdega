@@ -27,6 +27,8 @@ namespace {
 constexpr u64 SystemMenuOpen = 0x0131, SystemMenuClose = 0x0132, OverlayDrawBegin = 0x0121, OverlayDrawEnd = 0x0122;
 }
 
+extern "C" void ps3_gx_stall_report(unsigned seconds); // reference_gx.c
+
 namespace ps3::app {
 namespace {
 constexpr char GamePrefix[] = "/dev_hdd0/game/";
@@ -202,7 +204,9 @@ void showFatalError(const char* message) {
 // - the main loop has not looked at the system's events for 2 s (stuck in the game): this thread does, so the PS
 //   button's menu and its Quit Game still work, and a quit asked for then is carried out from here;
 // - a way out that has not ended the process in 3 s (a step that never returns): the process ends now.
+// Every 3 s of that, the log gets where the threads stand (loads keep the main loop running).
 void safety() {
+    unsigned told = 0;
     for (;;) {
         sysUsleep(250000);
         const uint64_t now = sysGetSystemTime();
@@ -215,6 +219,13 @@ void safety() {
             continue;
         }
         const uint64_t polled = lastPoll.load();
+        const unsigned quiet = polled != 0 && now > polled ? static_cast<unsigned>((now - polled) / 1000000) : 0;
+        if (quiet < 3) {
+            told = 0;
+        } else if (quiet >= told + 3 && told < 30) {
+            told = quiet;
+            ps3_gx_stall_report(quiet);
+        }
         if (polled != 0 && now - polled >= 2000000) {
             checkSystemEvents();
             if (exitRequested) {

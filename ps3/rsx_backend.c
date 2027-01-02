@@ -7357,6 +7357,12 @@ static void twin_stop(void)
     }
     twin.recording = twin.old_ok = twin.last_view_ok = twin.half_ok = twin.view_ok = false;
     dev_flips_ahead = 0;
+            // It has memory for 7/8 of the screen. The RSX draws nothing below a target's height: without this a pass over
+            // the whole EFB wrote on the allocator's list of free blocks, which lies behind it in the same memory. The next
+            // allocation then crashed, or never ended (seen on START at 1080p).
+            if (scratch_target.height > scratch_size / EFB_PITCH) {
+                scratch_target.height = (u16) (scratch_size / EFB_PITCH);
+            }
 }
 
 uint64_t ps3_twin_wait[4]; // the same, never cleared
@@ -7474,6 +7480,17 @@ void ps3_present_trace_submit(u32 flip, int direct, int vsync)
     ps3_present_trace_queued(flip, gx_frame, direct, vsync, present_twin_reason);
 }
 
+    if (twin.seq[k] != 0) {
+        // The RSX stands at the picture's first word until the job has written it: a job given up must not hold it there.
+        ps3_spujob_wait(SPUQ_TWIN, twin.seq[k]);
+        if (!ps3_spujob_done(SPUQ_TWIN, twin.seq[k])) {
+            *(volatile u32*) twin.out[k] = 0x00020000u; // return
+            if (twin.out2[k] != NULL) {
+                *(volatile u32*) twin.out2[k] = 0x00020000u;
+            }
+            __asm__ volatile("sync" ::: "memory");
+        }
+    }
 static void twin_flip(u32 k, const GxRsxScreen* screen)
 {
     uint64_t t0 = ps3_prof_now();

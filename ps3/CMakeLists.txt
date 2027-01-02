@@ -277,7 +277,7 @@ ps3_add_spu_image(ps3_mars NAME mars_jq_module FREESTANDING NOSTARTFILES
 # did not start at all with it there).
 add_library(ps3_spujob STATIC EXCLUDE_FROM_ALL spujob.c)
 target_link_libraries(ps3_spujob PUBLIC ps3_mars)
-target_include_directories(ps3_spujob PRIVATE "${MARS_SOURCE_DIR}/ppu/base/lib")
+target_include_directories(ps3_spujob PRIVATE "${MARS_SOURCE_DIR}/ppu/base/lib" "${MARS_SOURCE_DIR}/jq/common")
 # One kind of job each: linked at 0 with its relocations, for libspumars to move to where its module runs it.
 function(ps3_add_job name define)
     cmake_parse_arguments(JOB "" "" "SOURCES;CFLAGS" ${ARGN})

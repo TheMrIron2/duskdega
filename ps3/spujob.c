@@ -13,7 +13,10 @@
 #include <mars/context.h>
 #include <mars/jq.h>
 
+#include <mars/workload_queue.h>
+
 #include "context_internal.h" // the SPU thread group, for the way out
+#include "jq_internal_types.h" // which modules sleep, for a job that does not start
 
 // The console gives a game six SPUs: one mixes audio, one converts vertices (melee-ps3's vxjob_cell.c).
 #define SHARED_SPUS 4
@@ -58,7 +61,7 @@ static const struct { const unsigned char *elf, *end; uint32_t scratch, stack; }
 static uint64_t program_ea[PROGRAMS];
 
 typedef struct Queue {
-    int state; // 0 not started, 1 running, -1 failed
+    int state; // 0 not started, 1 running, -1 failed, -2 given up until its jobs are done (still_waiting)
     uint32_t options;
     uint32_t head, tail; // jobs submitted; done, with all before them
     int lock;            // tail and what follows
@@ -234,6 +237,7 @@ static int is_done(int q, uint32_t seq)
     return (int32_t) (tail_of(q) - seq) >= 0;
 }
 
+static int run_of(int q);
 static uint32_t submit_ticks; // PPU time
 
 static uint32_t submit_shared(int q, const SpuJob* job)
@@ -259,7 +263,7 @@ static uint32_t submit_shared(int q, const SpuJob* job)
     c->options = __atomic_load_n(&u->options, __ATOMIC_RELAXED);
     c->done_ea = (uint32_t) (uintptr_t) &done_q[q][u->head % SPUJOB_RING];
     c->seq = u->head + 1;
-    r = marsJqSubmit(&runs[q == SPUQ_TWIN ? RUN_TWIN : q >= SPUQ_MOVIE ? RUN_MOVIE : RUN_SHORT], (const marsJob*) d, 0, 0,
+    r = marsJqSubmit(&runs[run_of(q)], (const marsJob*) d, 0, 0,
                      MARS_JQ_SUBMIT_NONE);
     if (r != MARS_SUCCESS) {
         static int told;
@@ -273,15 +277,111 @@ static uint32_t submit_shared(int q, const SpuJob* job)
     return ++u->head;
 }
 
-uint32_t ps3_spujob_submit(int q, const SpuJob* job)
+static int run_of(int q)
 {
-    if (__atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE) != 1) {
+    return q == SPUQ_TWIN ? RUN_TWIN : q >= SPUQ_MOVIE ? RUN_MOVIE : RUN_SHORT;
+}
+
+// Where the queues stand, for a wait that does not end and for the stall report.
+void ps3_spujob_report(void)
+{
+    int q;
+
+    for (q = 0; q < SPUQ_COUNT; q++) {
+        const uint32_t tail = tail_of(q), head = q == SPUQ_AUDIO ? audio_shared.head : queues[q].head;
+
+        if (q == SPUQ_AUDIO) {
+            printf("spujob: queue %d (audio): %u jobs in, %u done\n", q, (unsigned) head, (unsigned) tail);
+        } else {
+            const struct JobDesc* d = &descs[q][tail % SPUJOB_RING];
+            uint32_t type;
+
+            for (type = 0; type < PROGRAMS && (program_ea[type] == 0 || d->header.program_ea != program_ea[type]); type++) {
+            }
+            printf("spujob: queue %d: state %d, %u jobs in, %u done; the next is of type %u, its mark %u\n", q,
+                   queues[q].state, (unsigned) head, (unsigned) tail, (unsigned) type,
+                   (unsigned) done_q[q][tail % SPUJOB_RING].seq);
+        }
+    }
+    for (q = 0; q < RUN_COUNT; q++) {
+        const struct mars_jq* jq = (const struct mars_jq*) (uintptr_t) runs[q].jq_ea;
+
+        if (jq != NULL) {
+            printf("spujob: %s: %u submitted, %u taken, SPUs asleep %x\n", run_params[q].name, (unsigned) jq->tail.tail,
+                   (unsigned) jq->head.head, (unsigned) jq->head.idle);
+        }
+    }
+}
+
+// Every SPU of the queue looks at it again. One that is awake finds the signal before it next sleeps, and goes on.
+static void wake_all(int q)
+{
+    struct mars_jq* jq = (struct mars_jq*) (uintptr_t) runs[run_of(q)].jq_ea;
+    int i;
+
+    __atomic_exchange_n(&jq->head.idle, 0, __ATOMIC_SEQ_CST);
+    for (i = 0; i < jq->config.num_spus; i++) {
+        marsWorkloadQueueSignalSend(mars, jq->config.workload_id[i]);
+    }
+}
+
+// A wait for a job that has gone on since *since: a PS3 once stopped for good in one (2027-01-02). After 50 ms the SPUs are
+// woken, in case the job lies in the queue and they sleep. After a second the queue is given up: its work goes to the PPU,
+// and a job lost leaves a picture with something missing instead of a game that stands still. Should its jobs come to an end
+// after all (an emulator that stood still), it is used again. False: given up.
+#define WAKE_US 50000u
+#define LOST_US 1000000u
+static uint32_t rescued;
+static int still_waiting(int q, uint32_t seq, uint64_t* since, int* woken)
+{
+    const uint64_t now = sysGetSystemTime();
+
+    if (*since == 0) {
+        *since = now;
+    } else if (!*woken && now - *since >= WAKE_US) {
+        *woken = 1;
+        if (rescued < 20) {
+            printf("spujob: queue %d: job %u not done after 50 ms; waking the SPUs\n", q, (unsigned) seq);
+            ps3_spujob_report();
+        }
+        if (q != SPUQ_AUDIO) {
+            wake_all(q);
+        }
+    } else if (now - *since >= LOST_US) {
+        printf("spujob: queue %d: job %u lost; its work goes to the PPU\n", q, (unsigned) seq);
+        ps3_spujob_report();
+        __atomic_store_n(&queues[q].state, -2, __ATOMIC_RELEASE);
         return 0;
     }
+    return 1;
+}
+
+static void wait_ended(int q, uint32_t seq, uint64_t since, int woken)
+{
+    if (woken && rescued++ < 20) {
+        printf("spujob: queue %d: job %u done after %u us\n", q, (unsigned) seq, (unsigned) (sysGetSystemTime() - since));
+    }
+}
+
+uint32_t ps3_spujob_submit(int q, const SpuJob* job)
+{
+    uint64_t since = 0;
+    int woken = 0;
+
+    const int state = __atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE);
     const uint32_t head = q == SPUQ_AUDIO ? audio_shared.head : queues[q].head;
+    if (state == -2 && is_done(q, head)) {
+        printf("spujob: queue %d: all its jobs are done after all; it is used again\n", q);
+        __atomic_store_n(&queues[q].state, 1, __ATOMIC_RELEASE);
+    } else if (state != 1) {
+        return 0;
+    }
     // The rings hold jobs that are not done.
     while (!is_done(q, head + 1 - SPUJOB_RING)) {
         sysUsleep(20);
+        if (!still_waiting(q, head + 1 - SPUJOB_RING, &since, &woken)) {
+            return 0;
+        }
     }
     if (q != SPUQ_AUDIO) {
         return submit_shared(q, job);
@@ -313,6 +413,8 @@ void ps3_spujob_wait(int q, uint32_t seq)
 {
     // The audio thread gives its hardware thread away at once; the main thread expects short waits.
     unsigned spins = q == SPUQ_AUDIO ? 2000 : 0;
+    uint64_t since = 0;
+    int woken = 0;
 
     if (__atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE) != 1) {
         return;
@@ -323,8 +425,12 @@ void ps3_spujob_wait(int q, uint32_t seq)
             __asm__ volatile("or 1,1,1");
         } else {
             sysUsleep(30);
+            if (!still_waiting(q, seq, &since, &woken)) {
+                break;
+            }
         }
     }
+    wait_ended(q, seq, since, woken);
     __asm__ volatile("or 2,2,2");
 }
 
@@ -337,6 +443,8 @@ void ps3_spujob_sleep(int q, uint32_t seq)
 {
     static uint32_t last_us[SPUQ_COUNT];
     const uint32_t before = busy_of(q);
+    uint64_t since = 0;
+    int woken = 0;
 
     if (__atomic_load_n(&queues[q].state, __ATOMIC_ACQUIRE) != 1) {
         return;
@@ -346,7 +454,11 @@ void ps3_spujob_sleep(int q, uint32_t seq)
     }
     while (!ps3_spujob_done(q, seq)) {
         sysUsleep(30);
+        if (!still_waiting(q, seq, &since, &woken)) {
+            return;
+        }
     }
+    wait_ended(q, seq, since, woken);
     last_us[q] = busy_of(q) - before;
 }
 
