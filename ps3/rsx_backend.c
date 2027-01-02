@@ -195,6 +195,7 @@ typedef struct TexEntry {
     u8 copy_stage; // the painter's stage that made it
     bool shadow; // a copy of the characters' shadows (d_drawlist.cpp dDlst_shadowControl_c::imageDraw)
     u8 kind; // DEV_TEX_*
+    bool painted; // its smaller levels are pictures of their own (tex_painted)
 } TexEntry;
 
 typedef struct Xfb {
@@ -263,7 +264,7 @@ volatile int ps3_opt_loadadd;      // lab: us more than measured
 static u32 pace_level;             // the recording's level
 #define TILE_AA_COLOR (DEV_SCAN_BUFS + 2)
 #define TILE_AA_DEPTH (DEV_SCAN_BUFS + 3)
-#define AA_LEAVES (40u << 20) // of the RSX's memory for textures, or it is two samples at most
+#define AA_LEAVES (32u << 20) // of the RSX's memory for textures, or it is two samples at most
 volatile int ps3_scratch_ready;
 // The RSX state matches the last GX draw; a copy pass clears these.
 static bool efb_bound, textures_bound;
@@ -314,6 +315,9 @@ static u32 lin_count, lin_used;
 volatile int ps3_opt_tevlin = 1;
 // Lab: indirect texturing and the two-compare alpha test made in the TEV program.
 volatile int ps3_opt_ind = 1, ps3_opt_atest2 = 1;
+// Lab: 1 the glints on water fade in, not all at once: hard blocks at 1080p; 2 textures with painted levels have them where
+// the GameCube had them.
+volatile int ps3_opt_glint = 3;
 volatile int ps3_opt_bakedmatch = 1; // 1: draws in the camera's space (particles) are matched too; 0: they move with the camera only
 // The rows C_TEV to the end.
 #define XF_TEV_ROWS (C_COUNT - C_TEV)
@@ -352,6 +356,7 @@ static struct {
 static u32 tlut_loads;
 static u32* tex_temp;
 static u32* tex_swz;
+static u32 tex_room_for; // the texels both have room for, and a third more in tex_swz for the smaller levels
 static u8 tmem_tlut[0x80000];
 static u32 frame;
 
@@ -648,10 +653,30 @@ static float u2f(u32 v)
 
 // Programs
 
-static void* local_copy(const void* src, u32 bytes, u32* offset)
-{
-    void* mem = dev_local_alloc(64, bytes, offset);
+// The fragment programs share one block. Each in a block of its own, they stayed where they were made, between the
+// textures, and left no room in one piece for a picture of the whole screen.
+#define FP_POOL (1u << 20)
+static u8* fp_pool;
+static u32 fp_pool_off, fp_pool_used;
 
+static bool fp_pooled(const void* mem)
+{
+    return fp_pool != NULL && (const u8*) mem >= fp_pool && (const u8*) mem < fp_pool + FP_POOL;
+}
+
+// keep: the copy outlives clear_fp_cache, which starts the shared block over.
+static void* local_copy(const void* src, u32 bytes, u32* offset, bool keep)
+{
+    const u32 size = (bytes + 63) & ~63u;
+    void* mem;
+
+    if (!keep && fp_pool != NULL && size <= FP_POOL - fp_pool_used) {
+        mem = fp_pool + fp_pool_used;
+        *offset = fp_pool_off + fp_pool_used;
+        fp_pool_used += size;
+    } else {
+        mem = dev_local_alloc(64, bytes, offset);
+    }
     if (mem != NULL) {
         dev_write_local(mem, src, bytes);
     }
@@ -665,10 +690,13 @@ static void clear_fp_cache(void)
     dev_finish();
     for (i = 0; i < FP_CACHE; i++) {
         if (fp_cache[i].used) {
-            dev_local_free(fp_cache[i].mem);
+            if (!fp_pooled(fp_cache[i].mem)) {
+                dev_local_free(fp_cache[i].mem);
+            }
             fp_cache[i].used = false;
         }
     }
+    fp_pool_used = 0;
     memset(tev_keys, 0, sizeof(tev_keys));
     fp_current = NULL;
     memo.tev_ok = false;
@@ -683,7 +711,7 @@ static FpEntry* fp_build(FpEntry* e, int slots)
         OSReport("GX RSX: fragment program generation failed (error %d)\n", fp_scratch.err);
         return NULL;
     }
-    e->mem = local_copy(fp_words, (u32) words * 4, &e->offset);
+    e->mem = local_copy(fp_words, (u32) words * 4, &e->offset, false);
     if (e->mem == NULL) {
         return NULL;
     }
@@ -1219,7 +1247,7 @@ static u16 build_tev(const GpState* s, int numtexgens, u32 tco, TevConfig* cfg, 
         st->alp.dest = (ac >> 22) & 3;
         if (st->col.bias == 3 && st->col.op == 0 && st->col.scale == 0) {
             // GX_TEV_COMP_R8_GT, the glints on water.
-            st->col.op = 2;
+            st->col.op = ps3_opt_glint & 1 ? 3 : 2;
             st->col.bias = 0;
         }
         if (st->col.bias == 3 || st->alp.bias == 3) {
@@ -1478,7 +1506,7 @@ static u32 tev_key(const GpState* s, u32 numtexgens, u32 tco, u32 key[TEV_KEY_WO
     key[2] = zop == ZT_ADD || zop == ZT_REPLACE ? s->bp[0xF5] & 0xF : 0;
     key[3] = key[2] != 0 ? s->bp[0xF4] & 0xFFFFFF : 0;
     key[4] = tco | regs_unit(s) << 24;
-    key[5] = (u32) (ps3_opt_ind != 0) << 8 | (key[2] != 0 ? s->bp[0x43] & 0x40 : 0) | (ps3_opt_tevlin ? 2 : 0) | (alpha_unused(s) ? 8 : 0) | (s->bp[0xF5] & WATER_FOG ? 16 : 0) | (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0 ? 1 : 0);
+    key[5] = (u32) (ps3_opt_ind != 0) << 8 | (key[2] != 0 ? s->bp[0x43] & 0x40 : 0) | (ps3_opt_tevlin ? 2 : 0) | (alpha_unused(s) ? 8 : 0) | (s->bp[0xF5] & WATER_FOG ? 16 : 0) | (ps3_opt_glint & 1 ? 32 : 0) | (memo.fog_linear && ((s->bp[0xF1] >> 21) & 7) != 0 ? 1 : 0);
     return n;
 }
 
@@ -2618,6 +2646,24 @@ static bool tex_alloc(TexEntry* e, u32 size)
         free_textures(true);
         e->mem = dev_local_alloc(128, size, &e->offset);
     }
+    // Then the copies of the screen no draw has read for a second, the oldest first: they used to stay for good.
+    while (e->mem == NULL) {
+        TexEntry* old = NULL;
+        int i;
+
+        for (i = 0; i < TEX_CACHE; i++) {
+            TexEntry* c = &tex_cache[i];
+
+            if (c != e && c->used && c->efb && frame - c->frame > 60 && !tex_in_use(c) && (old == NULL || c->frame < old->frame)) {
+                old = c;
+            }
+        }
+        if (old == NULL) {
+            break;
+        }
+        tex_evict(old);
+        e->mem = dev_local_alloc(128, size, &e->offset);
+    }
     if (e->mem == NULL) {
         tex_alloc_failures++;
         return false;
@@ -2913,12 +2959,101 @@ static bool swz_direct(u32 kind, u32 fmt, const u8* src, u32 dst, u32 w, u32 h)
     return true;
 }
 
+// Room to decode w x h texels. It starts at TEX_ROOM and only grows: at MAX_TEX_SIZE squared it took 9.3 MB, for
+// textures the game does not have.
+#define TEX_ROOM (512 * 512)
+static bool tex_room(u32 w, u32 h)
+{
+    const u32 had = tex_room_for, need = ((w + 15) & ~15u) * h;
+    u32 n = need > TEX_ROOM ? need : TEX_ROOM;
+
+    if (need <= had) {
+        return true;
+    }
+    for (;;) {
+        free(tex_temp);
+        free(tex_swz);
+        tex_temp = memalign(128, n * 4);
+        tex_swz = memalign(128, n / 3 * 16 + 128);
+        if (tex_temp != NULL && tex_swz != NULL) {
+            tex_room_for = n;
+            if (had != 0) {
+                ps3_log("backend: room for textures of %u texels (%ux%u)%s\n", n, w, h, n < need ? ": not enough memory" : "");
+            }
+            return n >= need;
+        }
+        if (n <= TEX_ROOM) {
+            tex_room_for = 0;
+            return false;
+        }
+        n = had > TEX_ROOM ? had : TEX_ROOM; // back to what there was
+    }
+}
+
+// Whether the smaller levels are pictures of their own, not the first one made smaller: an effect of the distance (the
+// glints and ripples of water, which go out far away). As in Dusklight on a PC: the levels are compared with the first made
+// smaller. From four levels on without the first, which is most of the work.
+static bool tex_painted(const TexEntry* e, const u8* src, const u8* tlut, u32 tlut_entries)
+{
+    u32 level, w = e->width, h = e->height, n = 0, i, x, y;
+    u32* small = tex_swz;
+    bool have = false;
+    float sum = 0.0f;
+
+    if (e->levels < 2) {
+        return false;
+    }
+    for (level = 0; level < e->levels; level++) {
+        if (level > 0 || e->levels < 4) {
+            tex_decode(tex_temp, w * 4, src, e->fmt, w, h, tlut, e->tlut_fmt, tlut_entries);
+            if (have) {
+                u64 d2 = 0;
+
+                for (i = 0; i < w * h; i++) {
+                    const u32 a = tex_temp[i], b = small[i];
+                    int c;
+
+                    for (c = 0; c < 32; c += 8) {
+                        const int d = (int) ((a >> c) & 255) - (int) ((b >> c) & 255);
+
+                        d2 += (u32) (d * d);
+                    }
+                }
+                sum += sqrtf((float) d2 / (float) (w * h * 4));
+                n++;
+            } else {
+                memcpy(small, tex_temp, w * h * 4);
+                have = true;
+            }
+            // The next level's size, in place: what is written lies before what is still to be read.
+            for (y = 0; y < (h > 1 ? h / 2 : 1); y++) {
+                for (x = 0; x < (w > 1 ? w / 2 : 1); x++) {
+                    const u32 dx = w > 1, dy = h > 1 ? w : 0, *q = small + (h > 1 ? y * 2 : 0) * w + (w > 1 ? x * 2 : 0);
+                    const u32 a = q[0], b = q[dx], c = q[dy], d = q[dy + dx];
+                    const u32 lo = (a & 0xFF00FF) + (b & 0xFF00FF) + (c & 0xFF00FF) + (d & 0xFF00FF) + 0x20002;
+                    const u32 hi = (a >> 8 & 0xFF00FF) + (b >> 8 & 0xFF00FF) + (c >> 8 & 0xFF00FF) + (d >> 8 & 0xFF00FF) + 0x20002;
+
+                    small[y * (w > 1 ? w / 2 : 1) + x] = (lo >> 2 & 0xFF00FF) | (hi >> 2 & 0xFF00FF) << 8;
+                }
+            }
+        }
+        src += tex_size(e->fmt, w, h);
+        w = w > 1 ? w / 2 : 1;
+        h = h > 1 ? h / 2 : 1;
+    }
+    return n != 0 && sum / (float) n > 15.0f * 2.56f;
+}
+
 // Decodes and uploads a texture; mipmapped ones are swizzled, and with swizzle_all the single-level power-of-two
 // ones too; the others linear (pitch != 0 marks a linear texture).
 static bool tex_upload(TexEntry* e, const u8* src, const u8* tlut, u32 tlut_entries)
 {
     u32 w = e->width, h = e->height, level, size = 0, x, y;
 
+    if (!tex_room(w, h)) {
+        return false;
+    }
+    e->painted = tex_painted(e, src, tlut, tlut_entries);
     if (e->fmt == TF_CMPR && tex_dxt_on && pow2(w) && pow2(h)) {
         size = tex_dxt(e, src);
         tex_dxts += size != 0;
@@ -3422,8 +3557,8 @@ static TexEntry* tex_get(const GpState* s, int unit, DevTexture* d)
                 extern volatile int ps3_opt_longframe;
 
                 if (ps3_opt_longframe < 100) {
-                    ps3_log("TEXUP fmt %u %ux%u levels %u kind %u pitch %u: hash %u us, convert %u us\n", fmt, w, h, levels, e->kind,
-                            e->pitch, (u32) (t_hash * 10 / 798), (u32) ((ps3_prof_now() - t_up) * 10 / 798));
+                    ps3_log("TEXUP fmt %u %ux%u levels %u kind %u pitch %u%s: hash %u us, convert %u us\n", fmt, w, h, levels, e->kind,
+                            e->pitch, e->painted ? " painted" : "", (u32) (t_hash * 10 / 798), (u32) ((ps3_prof_now() - t_up) * 10 / 798));
                 }
             }
             e->used = true;
@@ -3467,6 +3602,10 @@ static TexEntry* tex_get(const GpState* s, int unit, DevTexture* d)
         d->max_lod = (u16) (((mode1 >> 8) & 0xFF) << 4);
     }
     d->lod_bias = (s16) ((s8) ((mode0 >> 9) & 0xFF) * 8);
+    if (e->painted && (ps3_opt_glint & 2)) {
+        // The picture has more lines than the GameCube's: a level meant for some distance is that many steps further.
+        d->lod_bias = (s16) (d->lod_bias + log2f(efb_sx < efb_sy ? efb_sx : efb_sy) * 256.0f);
+    }
     d->aniso = (u8) (e->levels > 1 ? 1 << ((mode0 >> 19) & 3) : 1);
     return e;
 }
@@ -3559,7 +3698,13 @@ static u32 bind_textures(const GpState* s, const TevConfig* cfg, u32 bent, int m
 {
     bool used[8] = { false };
     u32 frees = tex_frees, restarts = 0, mask = 0;
+    static int glint;
     int i, k;
+
+    if (glint != ps3_opt_glint) {
+        glint = ps3_opt_glint;
+        tex_forget();
+    }
 
     for (i = 0; i < cfg->nstages; i++) {
         if (cfg->st[i].tex >= 0) {
@@ -3609,7 +3754,7 @@ static u32 bind_textures(const GpState* s, const TevConfig* cfg, u32 bent, int m
 #endif
         }
         const u8 own = tex_memo[i].e != NULL ? tex_memo[i].d.aniso : 1;
-        const u8 aniso = tex_memo[i].e != NULL && tex_memo[i].d.levels > 1 && !((bent >> i) & 1) && own < most ? (u8) most : own;
+        const u8 aniso = tex_memo[i].e != NULL && tex_memo[i].d.levels > 1 && !tex_memo[i].e->painted && !((bent >> i) & 1) && own < most ? (u8) most : own;
 
         if (!same || !textures_bound || bound[i] != tex_memo[i].e || bound_aniso[i] != aniso) {
             const TexEntry* e = tex_memo[i].e;
@@ -5395,7 +5540,7 @@ typedef struct WatchEntry {
     u8 n; // setups held
 } WatchEntry;
 
-static WatchEntry watch[WATCH_SLOTS];
+static WatchEntry* watch; // made at the first use: 3.4 MB
 
 static void watch_setup(const GpState* s, bool drawn, u32* w)
 {
@@ -5432,6 +5577,9 @@ static void watch_draw(const GpState* s, VcEntry* e, bool drawn)
     WatchEntry* w = NULL;
 
     if (!(ps3_diag.gx_ab & 2097152)) {
+        return;
+    }
+    if (watch == NULL && (watch = calloc(WATCH_SLOTS, sizeof(*watch))) == NULL) {
         return;
     }
     if (e->watch_frame != gx_frame) {
@@ -6114,7 +6262,7 @@ static bool cg_load(FpEntry* e, const u8* file)
     const u32* a = (const u32*) (file + h[5]); // CgBinaryFragmentProgram
     const u32 mask = a[3] >> 16, flat = a[3] & 0xFFFF;
 
-    if (h[0] != 0x1B5C || (e->mem = local_copy(file + h[7], h[6], &e->offset)) == NULL) {
+    if (h[0] != 0x1B5C || (e->mem = local_copy(file + h[7], h[6], &e->offset, true)) == NULL) {
         return false;
     }
     e->regs = (u16) ((const u8*) a)[18];
@@ -6716,15 +6864,14 @@ bool gx_rsx_init(void)
     vp_set_text(false);
     // As tall as the largest XFB copy, whose target borrows this depth buffer (alloc_efb).
     alloc_efb();
-    tex_temp = memalign(128, MAX_TEX_SIZE * MAX_TEX_SIZE * 4);
-    tex_swz = memalign(128, MAX_TEX_SIZE * MAX_TEX_SIZE * 4 * 4 / 3 + 64);
-    if (efb_color == NULL || efb_depth == NULL || tex_temp == NULL || tex_swz == NULL) {
+    if (efb_color == NULL || efb_depth == NULL || !tex_room(1, 1)) {
         OSReport("GX RSX: no memory for the EFB and texture buffers\n");
         return false;
     }
     memset(tex_bucket, 0xFF, sizeof(tex_bucket));
     // Without its memory the display list cache stays off: lists run as commands.
     vc_reset();
+    fp_pool = dev_local_alloc(128, FP_POOL, &fp_pool_off);
     vc_mem = dev_local_alloc(128, VC_HEAP, &vc_mem_off);
     vc_stage = vc_mem != NULL ? memalign(128, VC_STAGE) : NULL;
     if (vc_mem == NULL || vc_stage == NULL) {
@@ -7210,6 +7357,12 @@ void gx_rsx_mark(u32 mark)
             scratch_target.color_offset = scratch_off;
             scratch_target.color_pitch = EFB_PITCH;
             scratch_target.samples = 1;
+            // It has memory for 7/8 of the screen. The RSX draws nothing below a target's height: without this a pass over
+            // the whole EFB wrote on the allocator's list of free blocks, which lies behind it in the same memory. The next
+            // allocation then crashed, or never ended (seen on START at 1080p).
+            if (scratch_target.height > scratch_size / EFB_PITCH) {
+                scratch_target.height = (u16) (scratch_size / EFB_PITCH);
+            }
             if (aa.on) {
                 // The plain depth buffer, not used otherwise then: the EFB's has two samples.
                 scratch_target.depth_offset = tile_depth_off;
@@ -7327,6 +7480,17 @@ static void twin_record(void)
 
     twin.nrecs = 0;
     twin.overflow = false;
+    if (twin.seq[k] != 0) {
+        // The RSX stands at the picture's first word until the job has written it: a job given up must not hold it there.
+        ps3_spujob_wait(SPUQ_TWIN, twin.seq[k]);
+        if (!ps3_spujob_done(SPUQ_TWIN, twin.seq[k])) {
+            *(volatile u32*) twin.out[k] = 0x00020000u; // return
+            if (twin.out2[k] != NULL) {
+                *(volatile u32*) twin.out2[k] = 0x00020000u;
+            }
+            __asm__ volatile("sync" ::: "memory");
+        }
+    }
     if (twin.fence[k] != 0) {
         dev_fence_wait(twin.fence[k]);
     }
@@ -7357,12 +7521,6 @@ static void twin_stop(void)
     }
     twin.recording = twin.old_ok = twin.last_view_ok = twin.half_ok = twin.view_ok = false;
     dev_flips_ahead = 0;
-            // It has memory for 7/8 of the screen. The RSX draws nothing below a target's height: without this a pass over
-            // the whole EFB wrote on the allocator's list of free blocks, which lies behind it in the same memory. The next
-            // allocation then crashed, or never ended (seen on START at 1080p).
-            if (scratch_target.height > scratch_size / EFB_PITCH) {
-                scratch_target.height = (u16) (scratch_size / EFB_PITCH);
-            }
 }
 
 uint64_t ps3_twin_wait[4]; // the same, never cleared
@@ -7480,17 +7638,6 @@ void ps3_present_trace_submit(u32 flip, int direct, int vsync)
     ps3_present_trace_queued(flip, gx_frame, direct, vsync, present_twin_reason);
 }
 
-    if (twin.seq[k] != 0) {
-        // The RSX stands at the picture's first word until the job has written it: a job given up must not hold it there.
-        ps3_spujob_wait(SPUQ_TWIN, twin.seq[k]);
-        if (!ps3_spujob_done(SPUQ_TWIN, twin.seq[k])) {
-            *(volatile u32*) twin.out[k] = 0x00020000u; // return
-            if (twin.out2[k] != NULL) {
-                *(volatile u32*) twin.out2[k] = 0x00020000u;
-            }
-            __asm__ volatile("sync" ::: "memory");
-        }
-    }
 static void twin_flip(u32 k, const GxRsxScreen* screen)
 {
     uint64_t t0 = ps3_prof_now();
